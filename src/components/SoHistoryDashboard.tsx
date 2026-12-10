@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Calendar, Download, Search, Trash2, Warehouse as WarehouseIcon } from 'lucide-react';
+import { Calendar, Download, Pencil, Search, Trash2, Warehouse as WarehouseIcon } from 'lucide-react';
 import {
   ZONE_TYPE_META,
   evaluateExpiry,
@@ -7,12 +7,21 @@ import {
   getMonthStartLocalDate,
   getTodayLocalDate,
 } from '../lib/palletUtils';
-import { deleteSoRecord } from '../services/wmsService';
-import type { SoRecord, UserProfile, Warehouse } from '../types/wms';
+import { deleteSoRecord, updateSoRecord } from '../services/wmsService';
+import {
+  BLUEPRINT_LIMITS,
+  type MasterItem,
+  type MasterUnit,
+  type SoRecord,
+  type UserProfile,
+  type Warehouse,
+} from '../types/wms';
 
 interface SoHistoryDashboardProps {
   user: UserProfile;
   warehouses: Warehouse[];
+  masterItems?: MasterItem[];
+  masterUnits?: MasterUnit[];
   soRecords: SoRecord[];
   onStartScan: () => void;
   onDataMutated: () => Promise<void>;
@@ -29,14 +38,73 @@ function escapeCsvCell(val: string | number): string {
 export function SoHistoryDashboard({
   user,
   warehouses,
+  masterItems = [],
+  masterUnits = [],
   soRecords,
   onStartScan,
   onDataMutated,
 }: SoHistoryDashboardProps) {
+  const todayDate = getTodayLocalDate();
+  const canEditHistory = user.role === 'spv' || user.role === 'leader';
+
   const [startDate, setStartDate] = useState<string>(getMonthStartLocalDate);
   const [endDate, setEndDate] = useState<string>(getTodayLocalDate);
   const [filterWarehouseId, setFilterWarehouseId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editSoDate, setEditSoDate] = useState('');
+  const [editItemName, setEditItemName] = useState('');
+  const [editUnit, setEditUnit] = useState('');
+  const [editQuantity, setEditQuantity] = useState('1');
+  const [editExpDate, setEditExpDate] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  const openEditRow = (rec: SoRecord) => {
+    setEditingId(rec.id);
+    setEditSoDate(rec.soDate);
+    setEditItemName(rec.itemName);
+    setEditUnit(rec.unit);
+    setEditQuantity(String(rec.quantity));
+    setEditExpDate(rec.expDate || '');
+    setEditNotes(rec.notes || '');
+    setEditError(null);
+  };
+
+  const handleSaveEdit = async (recordId: string) => {
+    setEditError(null);
+    if (!editSoDate || editSoDate > todayDate) {
+      setEditError('Tanggal tidak boleh melebihi hari ini.');
+      return;
+    }
+    if (!editItemName.trim()) {
+      setEditError('Nama item wajib diisi.');
+      return;
+    }
+    if (!editUnit.trim()) {
+      setEditError('Satuan wajib diisi.');
+      return;
+    }
+    setIsSavingEdit(true);
+    try {
+      await updateSoRecord(recordId, {
+        soDate: editSoDate,
+        itemName: editItemName.trim(),
+        unit: editUnit.trim(),
+        quantity: Math.max(0, Number(editQuantity) || 0),
+        expDate: editExpDate,
+        notes: editNotes.trim(),
+      });
+      await onDataMutated();
+      setEditingId(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Gagal memperbarui data.');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -122,13 +190,13 @@ export function SoHistoryDashboard({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Filter Bar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end">
           <div className="lg:col-span-2">
             <label htmlFor="hist-start" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Dari Tanggal
+              Dari
             </label>
             <div className="relative">
               <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -137,14 +205,14 @@ export function SoHistoryDashboard({
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="w-full h-10 pl-9 pr-2.5 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full h-10 pl-9 pr-2.5 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
           </div>
 
           <div className="lg:col-span-2">
             <label htmlFor="hist-end" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Sampai Tanggal
+              Sampai
             </label>
             <div className="relative">
               <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -153,14 +221,14 @@ export function SoHistoryDashboard({
                 type="date"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="w-full h-10 pl-9 pr-2.5 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full h-10 pl-9 pr-2.5 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
           </div>
 
           <div className="lg:col-span-3">
             <label htmlFor="hist-wh" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Filter Gudang
+              Gudang
             </label>
             <div className="relative">
               <WarehouseIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -168,12 +236,12 @@ export function SoHistoryDashboard({
                 id="hist-wh"
                 value={filterWarehouseId}
                 onChange={(e) => setFilterWarehouseId(e.target.value)}
-                className="w-full h-10 pl-9 pr-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full h-10 pl-9 pr-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               >
                 <option value="all">Semua Gudang</option>
                 {warehouses.map((wh) => (
                   <option key={wh.id} value={wh.id}>
-                    {wh.code} — {wh.name}
+                    {wh.name}
                   </option>
                 ))}
               </select>
@@ -182,7 +250,7 @@ export function SoHistoryDashboard({
 
           <div className="lg:col-span-3">
             <label htmlFor="hist-search" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Cari Zona / Pallet / Item / PIC
+              Cari
             </label>
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -191,8 +259,8 @@ export function SoHistoryDashboard({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari..."
-                className="w-full h-10 pl-9 pr-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                placeholder="Pallet / Item / PIC"
+                className="w-full h-10 pl-9 pr-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
           </div>
@@ -202,37 +270,36 @@ export function SoHistoryDashboard({
               type="button"
               disabled={filteredRecords.length === 0}
               onClick={handleExportCsv}
-              className="w-full lg:w-auto h-10 inline-flex items-center justify-center gap-2 px-4 text-sm font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+              className="w-full lg:w-auto h-10 inline-flex items-center justify-center gap-2 px-4 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
-              <span>Ekspor CSV</span>
+              <span>CSV</span>
             </button>
           </div>
         </div>
 
-        {/* 4-Column KPI Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-slate-200">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-100">
           <div>
-            <p className="text-xs text-slate-500">Total Entri SO</p>
-            <p className="mt-1 text-2xl font-semibold font-mono tabular-nums text-slate-900">
+            <p className="text-xs text-slate-500">Total Entri</p>
+            <p className="mt-0.5 text-xl font-semibold font-mono tabular-nums text-slate-900">
               {metrics.totalScans}
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Pallet Unik Terhitung</p>
-            <p className="mt-1 text-2xl font-semibold font-mono tabular-nums text-slate-900">
+            <p className="text-xs text-slate-500">Pallet Unik</p>
+            <p className="mt-0.5 text-xl font-semibold font-mono tabular-nums text-slate-900">
               {metrics.uniquePallets}
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Total Akumulasi Qty</p>
-            <p className="mt-1 text-2xl font-semibold font-mono tabular-nums text-slate-900">
+            <p className="text-xs text-slate-500">Total Qty</p>
+            <p className="mt-0.5 text-xl font-semibold font-mono tabular-nums text-slate-900">
               {metrics.totalQty.toLocaleString('id-ID')}
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Item Mendekati / Lewat Exp</p>
-            <p className="mt-1 text-2xl font-semibold font-mono tabular-nums text-amber-700">
+            <p className="text-xs text-slate-500">Expired</p>
+            <p className="mt-0.5 text-xl font-semibold font-mono tabular-nums text-amber-700">
               {metrics.expWarningCount}
             </p>
           </div>
@@ -240,30 +307,23 @@ export function SoHistoryDashboard({
       </div>
 
       {/* Report Table */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">Laporan Riwayat Stock Opname</h2>
-            <p className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
-              Periode {startDate || 'Awal'} s.d. {endDate || 'Akhir'} · {filteredRecords.length} baris
-            </p>
-          </div>
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-4">
+          <h2 className="text-sm font-semibold text-slate-900">Riwayat Stock Opname</h2>
+          <span className="text-xs text-slate-500 font-mono tabular-nums">
+            {filteredRecords.length} baris
+          </span>
         </div>
 
         {filteredRecords.length === 0 ? (
-          <div className="p-10 text-center">
-            <p className="text-sm font-medium text-slate-800">
-              Tidak ada riwayat Stock Opname pada rentang tanggal ini
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Ubah rentang tanggal filter atau catat hasil opname baru melalui pemindai barcode.
-            </p>
+          <div className="p-10 text-center space-y-3">
+            <p className="text-xs text-slate-500">Belum ada data pada rentang tanggal ini.</p>
             <button
               type="button"
               onClick={onStartScan}
-              className="mt-4 px-4 py-2 text-sm font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
             >
-              Catat Scan SO Baru
+              Input SO
             </button>
           </div>
         ) : (
@@ -276,12 +336,12 @@ export function SoHistoryDashboard({
                   <th className="py-2.5 px-4 whitespace-nowrap">Gudang</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Zona</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">No. Pallet</th>
-                  <th className="py-2.5 px-4">Nama Item</th>
+                  <th className="py-2.5 px-4">Barang</th>
                   <th className="py-2.5 px-4 text-right whitespace-nowrap">Qty</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Satuan</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Expired</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">PIC</th>
-                  {(user.role === 'spv' || user.role === 'leader') && (
+                  {canEditHistory && (
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Aksi</th>
                   )}
                 </tr>
@@ -301,19 +361,21 @@ export function SoHistoryDashboard({
                         {rec.warehouseName}
                       </td>
                       <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
-                        {rec.zoneName} ({ZONE_TYPE_META[rec.zoneType]?.label || rec.zoneType})
+                        {rec.zoneName}
                       </td>
                       <td className="py-2.5 px-4 font-mono font-semibold text-xs text-slate-900 whitespace-nowrap">
                         {rec.entryMode === 'direct_item' ? 'Langsung' : rec.palletNo}
                       </td>
                       <td className="py-2.5 px-4 text-slate-900 min-w-[200px]">
-                        <div className="font-medium">{rec.itemName}</div>
-                        {rec.notes && <div className="text-xs text-slate-500">{rec.notes}</div>}
+                        <div className="font-medium text-xs">{rec.itemName}</div>
+                        {rec.notes && <div className="text-[11px] text-slate-500">{rec.notes}</div>}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-xs text-slate-900 whitespace-nowrap">
                         {rec.quantity}
                       </td>
-                      <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{rec.unit}</td>
+                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                        {rec.unit}
+                      </td>
                       <td className="py-2.5 px-4 font-mono tabular-nums text-xs whitespace-nowrap">
                         {rec.expDate ? (
                           <span
@@ -325,7 +387,7 @@ export function SoHistoryDashboard({
                                 : 'text-slate-700'
                             }
                           >
-                            {rec.expDate} ({exp.label})
+                            {rec.expDate}
                           </span>
                         ) : (
                           <span className="text-slate-400">—</span>
@@ -334,16 +396,32 @@ export function SoHistoryDashboard({
                       <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap">
                         {rec.operatorName}
                       </td>
-                      {(user.role === 'spv' || user.role === 'leader') && (
+                      {canEditHistory && (
                         <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
-                            title="Hapus baris riwayat"
-                            className="p-1 text-slate-400 hover:text-red-700 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                editingId === rec.id ? setEditingId(null) : openEditRow(rec)
+                              }
+                              title="Edit"
+                              className={`p-1 transition-colors cursor-pointer ${
+                                editingId === rec.id
+                                  ? 'text-slate-900'
+                                  : 'text-slate-400 hover:text-slate-900'
+                              }`}
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
+                              title="Hapus"
+                              className="p-1 text-slate-400 hover:text-red-700 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -351,6 +429,149 @@ export function SoHistoryDashboard({
                 })}
               </tbody>
             </table>
+
+            {editingId && canEditHistory && (
+              <div className="p-5 bg-slate-50 border-t border-slate-200 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-xs font-semibold text-slate-900">Edit Riwayat SO</h3>
+                  <button
+                    type="button"
+                    onClick={() => setEditingId(null)}
+                    className="text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+
+                {editError && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                    {editError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                  <div>
+                    <label htmlFor="hist-edit-date" className="block text-xs text-slate-600 mb-1">
+                      Tanggal *
+                    </label>
+                    <input
+                      id="hist-edit-date"
+                      type="date"
+                      max={todayDate}
+                      value={editSoDate}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v && v > todayDate) {
+                          setEditError('Tanggal tidak boleh melebihi hari ini.');
+                          setEditSoDate(todayDate);
+                        } else {
+                          setEditError(null);
+                          setEditSoDate(v);
+                        }
+                      }}
+                      className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="lg:col-span-2">
+                    <label htmlFor="hist-edit-item" className="block text-xs text-slate-600 mb-1">
+                      Barang *
+                    </label>
+                    <input
+                      id="hist-edit-item"
+                      type="text"
+                      list="hist-edit-items"
+                      maxLength={BLUEPRINT_LIMITS.ITEM_NAME_MAX}
+                      value={editItemName}
+                      onChange={(e) => setEditItemName(e.target.value)}
+                      className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+                    <datalist id="hist-edit-items">
+                      {masterItems.map((it) => (
+                        <option key={it.id} value={it.name} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label htmlFor="hist-edit-qty" className="block text-xs text-slate-600 mb-1">
+                      Qty *
+                    </label>
+                    <input
+                      id="hist-edit-qty"
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      value={editQuantity}
+                      onChange={(e) => setEditQuantity(e.target.value)}
+                      className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="hist-edit-unit" className="block text-xs text-slate-600 mb-1">
+                      Satuan *
+                    </label>
+                    <input
+                      id="hist-edit-unit"
+                      type="text"
+                      list="hist-edit-units"
+                      maxLength={BLUEPRINT_LIMITS.UNIT_MAX}
+                      value={editUnit}
+                      onChange={(e) => setEditUnit(e.target.value)}
+                      className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+                    <datalist id="hist-edit-units">
+                      {masterUnits.map((u) => (
+                        <option key={u.id} value={u.name} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label htmlFor="hist-edit-exp" className="block text-xs text-slate-600 mb-1">
+                      Expired
+                    </label>
+                    <input
+                      id="hist-edit-exp"
+                      type="date"
+                      value={editExpDate}
+                      onChange={(e) => setEditExpDate(e.target.value)}
+                      className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-end justify-between gap-3">
+                  <div className="flex-1">
+                    <label htmlFor="hist-edit-notes" className="block text-xs text-slate-600 mb-1">
+                      Catatan
+                    </label>
+                    <input
+                      id="hist-edit-notes"
+                      type="text"
+                      maxLength={BLUEPRINT_LIMITS.NOTES_MAX}
+                      value={editNotes}
+                      onChange={(e) => setEditNotes(e.target.value)}
+                      className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(null)}
+                      className="h-9 px-3.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingEdit}
+                      onClick={() => void handleSaveEdit(editingId)}
+                      className="h-9 px-4 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      {isSavingEdit ? '...' : 'Simpan'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

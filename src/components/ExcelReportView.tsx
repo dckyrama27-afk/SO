@@ -89,12 +89,14 @@ export function ExcelReportView({
     return pallets.filter((p) => {
       if (p.status !== 'occupied') return false;
       if (warehouseId !== 'all' && p.warehouseId !== warehouseId) return false;
+      if (startDate && p.lastSoDate < startDate) return false;
+      if (endDate && p.lastSoDate > endDate) return false;
       if (picFilter !== 'all' && p.operatorName.toLowerCase() !== picFilter.toLowerCase()) {
         return false;
       }
       return true;
     });
-  }, [pallets, warehouseId, picFilter]);
+  }, [pallets, warehouseId, startDate, endDate, picFilter]);
 
   const itemSummaryRows = useMemo(() => {
     const agg = new Map<
@@ -135,7 +137,7 @@ export function ExcelReportView({
         headerCell('Zona'),
         headerCell('Tipe Zona'),
         headerCell('No. Pallet'),
-        headerCell('Nama Barang / SKU'),
+        headerCell('Nama Barang'),
         headerCell('Qty'),
         headerCell('Satuan'),
         headerCell('Expired'),
@@ -165,23 +167,24 @@ export function ExcelReportView({
 
       const mapHeader: Row = [
         headerCell('No'),
+        headerCell('Tanggal Peta'),
         headerCell('Gudang'),
         headerCell('PIC Gudang'),
         headerCell('Zona'),
         headerCell('Tipe Zona'),
         headerCell('No. Pallet'),
-        headerCell('Nama Barang / SKU'),
+        headerCell('Nama Barang'),
         headerCell('Qty'),
         headerCell('Satuan'),
         headerCell('Expired'),
-        headerCell('SO Terakhir'),
         headerCell('PIC SO'),
       ];
       const mapBody: Row[] = filteredOccupiedPallets.map((p, idx) => {
         const wh = warehouseMap.get(p.warehouseId);
         return [
           { value: idx + 1, type: Number },
-          { value: wh ? `${wh.code} - ${wh.name}` : p.warehouseId, type: String },
+          { value: p.lastSoDate, type: String },
+          { value: wh?.name || p.warehouseId, type: String },
           { value: wh?.pics?.join(', ') || '-', type: String },
           { value: p.zoneName || 'Area Umum', type: String },
           { value: ZONE_TYPE_META[p.zoneType]?.label || p.zoneType, type: String },
@@ -190,7 +193,6 @@ export function ExcelReportView({
           { value: Number(p.quantity || 0), type: Number },
           { value: p.unit, type: String },
           { value: p.expDate || '-', type: String },
-          { value: p.lastSoDate, type: String },
           { value: p.operatorName, type: String },
         ];
       });
@@ -198,7 +200,7 @@ export function ExcelReportView({
       const summaryHeader: Row = [
         headerCell('No'),
         headerCell('Gudang'),
-        headerCell('Nama Barang / SKU'),
+        headerCell('Nama Barang'),
         headerCell('Jumlah Posisi'),
         headerCell('Total Qty'),
         headerCell('Satuan'),
@@ -215,9 +217,9 @@ export function ExcelReportView({
       const masterHeader: Row = [
         headerCell('Tipe Master'),
         headerCell('Gudang'),
-        headerCell('Kode / Nomor'),
-        headerCell('Nama / Detail'),
-        headerCell('PIC / Keterangan'),
+        headerCell('Nomor / Kode'),
+        headerCell('Detail'),
+        headerCell('Keterangan'),
       ];
       const masterBody: Row[] = [];
       for (const wh of warehouses) {
@@ -225,7 +227,7 @@ export function ExcelReportView({
         masterBody.push([
           { value: 'Gudang', type: String },
           { value: wh.name, type: String },
-          { value: wh.code, type: String },
+          { value: '-', type: String },
           { value: wh.location || '-', type: String },
           { value: (wh.pics || []).join(', ') || '-', type: String },
         ]);
@@ -233,7 +235,7 @@ export function ExcelReportView({
           masterBody.push([
             { value: 'Zona Layout', type: String },
             { value: wh.name, type: String },
-            { value: zn.code, type: String },
+            { value: '-', type: String },
             { value: `${zn.name} (${ZONE_TYPE_META[zn.type].label})`, type: String },
             { value: zn.temperature || ZONE_TYPE_META[zn.type].storageLabel, type: String },
           ]);
@@ -252,8 +254,8 @@ export function ExcelReportView({
       }
       for (const it of masterItems) {
         masterBody.push([
-          { value: 'Nama Barang', type: String },
-          { value: 'Semua Gudang', type: String },
+          { value: 'Barang', type: String },
+          { value: 'Semua', type: String },
           { value: '-', type: String },
           { value: it.name, type: String },
           { value: it.defaultUnit || '-', type: String },
@@ -261,8 +263,8 @@ export function ExcelReportView({
       }
       for (const u of masterUnits) {
         masterBody.push([
-          { value: 'Nama Satuan', type: String },
-          { value: 'Semua Gudang', type: String },
+          { value: 'Satuan', type: String },
+          { value: 'Semua', type: String },
           { value: '-', type: String },
           { value: u.name, type: String },
           { value: '-', type: String },
@@ -293,10 +295,11 @@ export function ExcelReportView({
             ],
           },
           {
-            sheet: 'Peta SKU Aktif',
+            sheet: 'Peta SKU',
             data: [mapHeader, ...mapBody],
             columns: [
               { width: 6 },
+              { width: 14 },
               { width: 24 },
               { width: 20 },
               { width: 18 },
@@ -305,7 +308,6 @@ export function ExcelReportView({
               { width: 30 },
               { width: 10 },
               { width: 12 },
-              { width: 14 },
               { width: 14 },
               { width: 18 },
             ],
@@ -336,23 +338,21 @@ export function ExcelReportView({
         ]
       ).toFile(fileName);
 
-      setExportStatus(`Berhasil mengunduh ${fileName} (4 sheet Excel).`);
+      setExportStatus(`${fileName} diunduh.`);
     } catch (err) {
-      setExportStatus(
-        err instanceof Error ? err.message : 'Gagal membuat file Excel.'
-      );
+      setExportStatus(err instanceof Error ? err.message : 'Gagal membuat file Excel.');
     } finally {
       setIsExporting(false);
     }
   };
 
   return (
-    <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+    <div className="space-y-5">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end">
           <div className="lg:col-span-2">
             <label htmlFor="xls-start" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Dari Tanggal
+              Dari
             </label>
             <div className="relative">
               <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -361,14 +361,14 @@ export function ExcelReportView({
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="w-full h-10 pl-9 pr-2.5 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full h-10 pl-9 pr-2.5 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
           </div>
 
           <div className="lg:col-span-2">
             <label htmlFor="xls-end" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Sampai Tanggal
+              Sampai
             </label>
             <div className="relative">
               <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -377,14 +377,14 @@ export function ExcelReportView({
                 type="date"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="w-full h-10 pl-9 pr-2.5 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full h-10 pl-9 pr-2.5 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
           </div>
 
           <div className="lg:col-span-3">
             <label htmlFor="xls-wh" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Filter Gudang
+              Gudang
             </label>
             <div className="relative">
               <WarehouseIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -392,12 +392,12 @@ export function ExcelReportView({
                 id="xls-wh"
                 value={warehouseId}
                 onChange={(e) => setWarehouseId(e.target.value)}
-                className="w-full h-10 pl-9 pr-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full h-10 pl-9 pr-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               >
                 <option value="all">Semua Gudang</option>
                 {warehouses.map((wh) => (
                   <option key={wh.id} value={wh.id}>
-                    {wh.code} — {wh.name}
+                    {wh.name}
                   </option>
                 ))}
               </select>
@@ -406,7 +406,7 @@ export function ExcelReportView({
 
           <div className="lg:col-span-2">
             <label htmlFor="xls-pic" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Filter PIC
+              PIC
             </label>
             <div className="relative">
               <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -414,7 +414,7 @@ export function ExcelReportView({
                 id="xls-pic"
                 value={picFilter}
                 onChange={(e) => setPicFilter(e.target.value)}
-                className="w-full h-10 pl-9 pr-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full h-10 pl-9 pr-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               >
                 <option value="all">Semua PIC</option>
                 {availablePics.map((name) => (
@@ -431,71 +431,60 @@ export function ExcelReportView({
               type="button"
               disabled={isExporting}
               onClick={() => void handleDownloadExcel()}
-              className="w-full h-10 inline-flex items-center justify-center gap-2 px-4 text-sm font-semibold text-white bg-emerald-700 rounded-md hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+              className="w-full h-10 inline-flex items-center justify-center gap-2 px-4 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              <span>{isExporting ? 'Menyiapkan Excel...' : 'Download Excel (.xlsx)'}</span>
+              <span>{isExporting ? 'Menyiapkan...' : 'Download Excel (.xlsx)'}</span>
             </button>
           </div>
         </div>
 
         {exportStatus && (
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-900">
+          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">
             {exportStatus}
           </div>
         )}
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-200">
+        <div className="grid grid-cols-3 gap-4 pt-3 border-t border-slate-100">
           <div>
-            <p className="text-xs text-slate-500">Baris Riwayat SO</p>
-            <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
+            <p className="text-xs text-slate-500">Riwayat SO</p>
+            <p className="mt-0.5 text-xl font-semibold font-mono tabular-nums text-slate-900">
               {filteredSoRecords.length}
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Posisi Aktif di Peta</p>
-            <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
+            <p className="text-xs text-slate-500">Posisi Peta</p>
+            <p className="mt-0.5 text-xl font-semibold font-mono tabular-nums text-slate-900">
               {filteredOccupiedPallets.length}
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Jenis Barang Aktif</p>
-            <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
+            <p className="text-xs text-slate-500">Jenis Barang</p>
+            <p className="mt-0.5 text-xl font-semibold font-mono tabular-nums text-slate-900">
               {itemSummaryRows.length}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-slate-500">Sheet Workbook</p>
-            <p className="mt-1 text-sm font-medium text-slate-800">
-              Riwayat SO · Peta SKU · Rekap · Master
             </p>
           </div>
         </div>
       </div>
 
       {/* Preview Table */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">Pratinjau Data Report Excel</h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Unduhan Excel menyertakan seluruh sheet di bawah sesuai filter aktif.
-            </p>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-900">Pratinjau Report</h2>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
             {(
               [
-                { id: 'so', label: `Riwayat SO (${filteredSoRecords.length})` },
-                { id: 'map', label: `Peta SKU (${filteredOccupiedPallets.length})` },
-                { id: 'summary', label: `Rekap Barang (${itemSummaryRows.length})` },
+                { id: 'so', label: `Riwayat (${filteredSoRecords.length})` },
+                { id: 'map', label: `Peta (${filteredOccupiedPallets.length})` },
+                { id: 'summary', label: `Rekap (${itemSummaryRows.length})` },
               ] as const
             ).map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setPreviewTab(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   previewTab === tab.id
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -510,9 +499,7 @@ export function ExcelReportView({
         {previewTab === 'so' && (
           <div className="overflow-x-auto">
             {filteredSoRecords.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500">
-                Belum ada riwayat SO pada filter yang dipilih.
-              </div>
+              <div className="p-10 text-center text-xs text-slate-500">Tidak ada data.</div>
             ) : (
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -521,26 +508,24 @@ export function ExcelReportView({
                     <th className="py-2.5 px-4 whitespace-nowrap">Gudang</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Zona</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">No. Pallet</th>
-                    <th className="py-2.5 px-4">Nama Barang</th>
+                    <th className="py-2.5 px-4">Barang</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Qty</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Satuan</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Expired</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">PIC</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
+                <tbody className="divide-y divide-slate-200 text-xs">
                   {filteredSoRecords.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
                         {r.soDate}
                       </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                      <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
                         {r.warehouseName}
                       </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
-                        {r.zoneName} ({ZONE_TYPE_META[r.zoneType]?.label || r.zoneType})
-                      </td>
-                      <td className="py-2.5 px-4 font-mono font-semibold text-xs text-slate-900 whitespace-nowrap">
+                      <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{r.zoneName}</td>
+                      <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
                         {r.entryMode === 'direct_item' ? 'Langsung' : r.palletNo}
                       </td>
                       <td className="py-2.5 px-4 text-slate-900">{r.itemName}</td>
@@ -548,10 +533,10 @@ export function ExcelReportView({
                         {r.quantity}
                       </td>
                       <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{r.unit}</td>
-                      <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                         {r.expDate || '—'}
                       </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                      <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
                         {r.operatorName}
                       </td>
                     </tr>
@@ -565,33 +550,32 @@ export function ExcelReportView({
         {previewTab === 'map' && (
           <div className="overflow-x-auto">
             {filteredOccupiedPallets.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500">
-                Belum ada posisi aktif pada filter yang dipilih.
-              </div>
+              <div className="p-10 text-center text-xs text-slate-500">Tidak ada data.</div>
             ) : (
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                    <th className="py-2.5 px-4 whitespace-nowrap">Tanggal</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Gudang</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Zona</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">No. Pallet</th>
-                    <th className="py-2.5 px-4">Nama Barang</th>
+                    <th className="py-2.5 px-4">Barang</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Qty</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Satuan</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">SO Terakhir</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">PIC SO</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">PIC</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
+                <tbody className="divide-y divide-slate-200 text-xs">
                   {filteredOccupiedPallets.map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {p.lastSoDate}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
                         {warehouseMap.get(p.warehouseId)?.name || p.warehouseId}
                       </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
-                        {p.zoneName} ({ZONE_TYPE_META[p.zoneType]?.label || p.zoneType})
-                      </td>
-                      <td className="py-2.5 px-4 font-mono font-semibold text-xs text-slate-900 whitespace-nowrap">
+                      <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{p.zoneName}</td>
+                      <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
                         {p.entryMode === 'direct_item' ? 'Langsung' : p.palletNo}
                       </td>
                       <td className="py-2.5 px-4 text-slate-900">{p.itemName}</td>
@@ -599,10 +583,7 @@ export function ExcelReportView({
                         {p.quantity}
                       </td>
                       <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{p.unit}</td>
-                      <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
-                        {p.lastSoDate}
-                      </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                      <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
                         {p.operatorName}
                       </td>
                     </tr>
@@ -616,27 +597,25 @@ export function ExcelReportView({
         {previewTab === 'summary' && (
           <div className="overflow-x-auto">
             {itemSummaryRows.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500">
-                Belum ada rekap barang aktif pada filter yang dipilih.
-              </div>
+              <div className="p-10 text-center text-xs text-slate-500">Tidak ada data.</div>
             ) : (
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
                     <th className="py-2.5 px-4 whitespace-nowrap">Gudang</th>
-                    <th className="py-2.5 px-4">Nama Barang</th>
-                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Jumlah Posisi</th>
+                    <th className="py-2.5 px-4">Barang</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Posisi</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Total Qty</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Satuan</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
+                <tbody className="divide-y divide-slate-200 text-xs">
                   {itemSummaryRows.map((row) => (
                     <tr
                       key={`${row.warehouseName}-${row.itemName}-${row.unit}`}
                       className="hover:bg-slate-50"
                     >
-                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                      <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
                         {row.warehouseName}
                       </td>
                       <td className="py-2.5 px-4 font-medium text-slate-900">{row.itemName}</td>

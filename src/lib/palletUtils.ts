@@ -70,25 +70,28 @@ export function normalizePalletCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '-').slice(0, 48);
 }
 
-export function makePalletDocId(warehouseId: string, palletNo: string): string {
-  const safeWh = warehouseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+export function makePalletDocId(warehouseId: string, palletNo: string, soDate?: string): string {
+  const safeWh = warehouseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 36);
   const safePallet = normalizePalletCode(palletNo).replace(/[^a-zA-Z0-9_-]/g, '_');
-  return `${safeWh}__${safePallet}`.slice(0, 128);
+  const safeDate = soDate && /^\d{4}-\d{2}-\d{2}$/.test(soDate) ? `${soDate}__` : '';
+  return `${safeWh}__${safeDate}${safePallet}`.slice(0, 128);
 }
 
 export function makeDirectItemDocId(
   warehouseId: string,
   zoneId: string,
   itemName: string,
-  unit: string
+  unit: string,
+  soDate?: string
 ): string {
-  const safeWh = warehouseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28);
-  const safeZone = zoneId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28);
+  const safeWh = warehouseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+  const safeZone = zoneId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+  const safeDate = soDate && /^\d{4}-\d{2}-\d{2}$/.test(soDate) ? `${soDate}__` : '';
   const rawSlug = `${itemName.trim().toLowerCase()}_${unit.trim().toLowerCase()}`
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
-    .slice(0, 48);
-  return `dir_${safeWh}__${safeZone}__${rawSlug || 'item'}`.slice(0, 128);
+    .slice(0, 40);
+  return `dir_${safeWh}__${safeDate}${safeZone}__${rawSlug || 'item'}`.slice(0, 128);
 }
 
 export function parseZonesList(zonesStr: string): string[] {

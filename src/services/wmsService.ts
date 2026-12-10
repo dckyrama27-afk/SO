@@ -3,6 +3,7 @@ import type {
   MasterPallet,
   MasterUnit,
   PalletSku,
+  PicAccessAccount,
   PicOptionInfo,
   SoRecord,
   StockOpnameInput,
@@ -102,6 +103,7 @@ export async function releaseStaffSession(staffUid: string): Promise<void> {
 
 export interface WmsStateResponse {
   warehouses: Warehouse[];
+  picAccounts: PicAccessAccount[];
   masterItems: MasterItem[];
   masterUnits: MasterUnit[];
   masterPallets: MasterPallet[];
@@ -111,6 +113,52 @@ export interface WmsStateResponse {
 
 export async function fetchWmsState(): Promise<WmsStateResponse> {
   return apiRequest('/api/state');
+}
+
+export async function createPicAccessAccount(input: {
+  name: string;
+  role: 'staff' | 'leader';
+  warehouseIds: string[];
+}): Promise<PicAccessAccount> {
+  const data = await apiRequest<{ account: PicAccessAccount }>('/api/pic-access', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return data.account;
+}
+
+export async function updatePicAccessAccount(
+  id: string,
+  input: {
+    name: string;
+    role: 'staff' | 'leader';
+    warehouseIds: string[];
+  }
+): Promise<PicAccessAccount> {
+  const data = await apiRequest<{ account: PicAccessAccount }>(
+    `/api/pic-access/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }
+  );
+  return data.account;
+}
+
+export async function deletePicAccessAccount(id: string): Promise<void> {
+  await apiRequest(`/api/pic-access/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function importMasterTemplate(
+  kind: 'warehouses' | 'pic_access' | 'pallets' | 'items' | 'units',
+  rows: Record<string, unknown>[]
+): Promise<{ importedCount: number; skippedCount: number }> {
+  return apiRequest('/api/master-import', {
+    method: 'POST',
+    body: JSON.stringify({ kind, rows }),
+  });
 }
 
 export async function createWarehouse(input: {
@@ -190,6 +238,21 @@ export async function createMasterItem(name: string, defaultUnit: string): Promi
   return data.item;
 }
 
+export async function updateMasterItem(
+  id: string,
+  name: string,
+  defaultUnit: string
+): Promise<MasterItem> {
+  const data = await apiRequest<{ item: MasterItem }>(
+    `/api/master-items/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ name, defaultUnit }),
+    }
+  );
+  return data.item;
+}
+
 export async function deleteMasterItem(id: string): Promise<void> {
   await apiRequest(`/api/master-items/${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -201,6 +264,17 @@ export async function createMasterUnit(name: string): Promise<MasterUnit> {
     method: 'POST',
     body: JSON.stringify({ name }),
   });
+  return data.unit;
+}
+
+export async function updateMasterUnit(id: string, name: string): Promise<MasterUnit> {
+  const data = await apiRequest<{ unit: MasterUnit }>(
+    `/api/master-units/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }
+  );
   return data.unit;
 }
 
@@ -223,6 +297,21 @@ export async function createMasterPallets(input: {
   return data.pallets;
 }
 
+export async function updateMasterPalletZone(
+  id: string,
+  warehouseId: string,
+  zoneId: string
+): Promise<MasterPallet> {
+  const data = await apiRequest<{ pallet: MasterPallet }>(
+    `/api/master-pallets/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ warehouseId, zoneId }),
+    }
+  );
+  return data.pallet;
+}
+
 export async function deleteMasterPallet(id: string): Promise<void> {
   await apiRequest(`/api/master-pallets/${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -233,6 +322,60 @@ export async function submitStockOpname(
   input: StockOpnameInput
 ): Promise<{ pallet: PalletSku; record: SoRecord }> {
   return apiRequest('/api/so-records', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateSoRecord(
+  recordId: string,
+  updates: {
+    soDate: string;
+    itemName: string;
+    unit: string;
+    quantity: number;
+    expDate: string;
+    notes: string;
+  }
+): Promise<SoRecord> {
+  const data = await apiRequest<{ record: SoRecord }>(
+    `/api/so-records/${encodeURIComponent(recordId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }
+  );
+  return data.record;
+}
+
+export async function updatePalletSlot(
+  palletDocId: string,
+  updates: {
+    lastSoDate: string;
+    itemName: string;
+    unit: string;
+    quantity: number;
+    expDate: string;
+  }
+): Promise<PalletSku> {
+  const data = await apiRequest<{ pallet: PalletSku }>(
+    `/api/pallets/${encodeURIComponent(palletDocId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }
+  );
+  return data.pallet;
+}
+
+export async function transferPallet(input: {
+  warehouseId: string;
+  sourcePalletId: string;
+  targetPalletNo: string;
+  soDate?: string;
+  notes?: string;
+}): Promise<{ sourceCleared: boolean; pallet: PalletSku; record: SoRecord }> {
+  return apiRequest('/api/pallets/transfer', {
     method: 'POST',
     body: JSON.stringify(input),
   });

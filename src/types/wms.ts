@@ -41,8 +41,18 @@ export interface UserProfile {
   createdAt?: string;
 }
 
-export interface PicOptionInfo {
+export interface PicAccessAccount {
+  id: string;
   name: string;
+  role: 'staff' | 'leader';
+  warehouseIds: string[];
+  createdAt?: string;
+}
+
+export interface PicOptionInfo {
+  id?: string;
+  name: string;
+  role: 'staff' | 'leader';
   warehouseIds: string[];
   warehouseNames: string[];
   isOnline: boolean;

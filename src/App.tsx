@@ -30,6 +30,7 @@ import type {
   MasterPallet,
   MasterUnit,
   PalletSku,
+  PicAccessAccount,
   SoRecord,
   UserProfile,
   UserRole,
@@ -44,10 +45,10 @@ const ALL_NAV_ITEMS: {
   icon: typeof ScanBarcode;
   roles: UserRole[];
 }[] = [
-  { id: 'so-input', label: 'Scan & Input SO', icon: ScanBarcode, roles: ['spv', 'leader', 'staff'] },
-  { id: 'sku-map', label: 'Peta SKU Real-Time', icon: MapIcon, roles: ['spv', 'leader', 'staff'] },
+  { id: 'so-input', label: 'Input SO', icon: ScanBarcode, roles: ['spv', 'leader', 'staff'] },
+  { id: 'sku-map', label: 'Peta SKU', icon: MapIcon, roles: ['spv', 'leader', 'staff'] },
   { id: 'history', label: 'Riwayat SO', icon: ClipboardList, roles: ['spv', 'leader'] },
-  { id: 'excel-report', label: 'Tarik Report Excel', icon: FileSpreadsheet, roles: ['spv', 'leader'] },
+  { id: 'excel-report', label: 'Report Excel', icon: FileSpreadsheet, roles: ['spv', 'leader'] },
   { id: 'master-data', label: 'Master Data', icon: Database, roles: ['spv'] },
 ];
 
@@ -59,6 +60,7 @@ function AppContent() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [picAccounts, setPicAccounts] = useState<PicAccessAccount[]>([]);
   const [masterItems, setMasterItems] = useState<MasterItem[]>([]);
   const [masterUnits, setMasterUnits] = useState<MasterUnit[]>([]);
   const [masterPallets, setMasterPallets] = useState<MasterPallet[]>([]);
@@ -77,6 +79,11 @@ function AppContent() {
   const [soDate, setSoDate] = useState<string>(getTodayLocalDate);
   const [prefillTarget, setPrefillTarget] = useState<ScanPrefillTarget | null>(null);
 
+  const handleChangeSoDate = useCallback((nextDate: string) => {
+    const today = getTodayLocalDate();
+    setSoDate(nextDate && nextDate > today ? today : nextDate);
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     void restoreSession()
@@ -86,7 +93,7 @@ function AppContent() {
         }
       })
       .catch(() => {
-        // Ignore transient startup network errors; entry screen remains available
+        // Ignore transient startup network errors
       })
       .finally(() => {
         if (mounted) setAuthReady(true);
@@ -114,6 +121,7 @@ function AppContent() {
     try {
       const state = await fetchWmsState();
       setWarehouses(state.warehouses);
+      setPicAccounts(state.picAccounts || []);
       setMasterItems(state.masterItems);
       setMasterUnits(state.masterUnits);
       setMasterPallets(state.masterPallets);
@@ -135,6 +143,7 @@ function AppContent() {
   useEffect(() => {
     if (!user) {
       setWarehouses([]);
+      setPicAccounts([]);
       setMasterItems([]);
       setMasterUnits([]);
       setMasterPallets([]);
@@ -210,7 +219,7 @@ function AppContent() {
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm text-slate-500">Memeriksa sesi pengguna...</div>
+        <div className="text-xs text-slate-400">Memuat...</div>
       </div>
     );
   }
@@ -221,23 +230,21 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
-      {/* Mobile Drawer Backdrop */}
       {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-900/30 lg:hidden"
           onClick={() => setMobileNavOpen(false)}
         />
       )}
 
-      {/* Left Sidebar Navigation */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-150 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-60 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-150 lg:static lg:translate-x-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div>
-          <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
-            <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+          <div className="h-14 px-5 border-b border-slate-200 flex items-center justify-between">
+            <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
               PalletGrid
             </span>
             <button
@@ -250,7 +257,7 @@ function AppContent() {
             </button>
           </div>
 
-          <nav className="p-3 space-y-1">
+          <nav className="p-3 space-y-0.5">
             {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeView === item.id;
@@ -262,14 +269,14 @@ function AppContent() {
                     setActiveView(item.id);
                     setMobileNavOpen(false);
                   }}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                     isActive
-                      ? 'bg-blue-50 text-blue-800'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
                   <Icon
-                    className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-700' : 'text-slate-400'}`}
+                    className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`}
                   />
                   <span className="truncate">{item.label}</span>
                 </button>
@@ -280,26 +287,22 @@ function AppContent() {
 
         <div className="p-4 border-t border-slate-200 space-y-3">
           <div className="min-w-0">
-            <p className="text-xs text-slate-500">
-              {getRoleLabel(user.role)}
-            </p>
+            <p className="text-[11px] text-slate-400">{getRoleLabel(user.role)}</p>
             <p className="text-sm font-semibold text-slate-900 truncate">{user.displayName}</p>
           </div>
           <button
             type="button"
             onClick={() => void handleLogout()}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Keluar / Ganti Akses</span>
+            <span>Keluar</span>
           </button>
         </div>
       </aside>
 
-      {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Header */}
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
+        <header className="h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -310,52 +313,52 @@ function AppContent() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-500 truncate hidden sm:inline">
-                {activeWarehouse
-                  ? `${activeWarehouse.code} · ${activeWarehouse.name}`
-                  : 'Belum Ada Gudang'}
-              </span>
-              <span aria-hidden="true" className="text-slate-300 hidden sm:inline">
-                /
-              </span>
+              {activeWarehouse && (
+                <>
+                  <span className="text-slate-500 truncate hidden sm:inline">
+                    {activeWarehouse.name}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300 hidden sm:inline">
+                    /
+                  </span>
+                </>
+              )}
               <h1 className="font-semibold text-slate-900 truncate">{currentNavLabel}</h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            {activeView !== 'so-input' && (
+          <div className="flex items-center gap-2 shrink-0">
+            {activeView !== 'so-input' ? (
               <button
                 type="button"
                 onClick={() => setActiveView('so-input')}
-                className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
               >
-                Input Scan SO
+                Input SO
               </button>
-            )}
-            {activeView === 'so-input' && (
+            ) : (
               <button
                 type="button"
                 onClick={() => setActiveView('sku-map')}
-                className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap cursor-pointer"
               >
-                Peta SKU Live
+                Peta SKU
               </button>
             )}
           </div>
         </header>
 
-        {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
           {dataError && (
-            <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-md text-sm text-red-800">
+            <div className="mb-5 p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
               {dataError}
             </div>
           )}
 
           {dataLoading ? (
             <div className="space-y-4">
-              <div className="h-20 bg-white border border-slate-200 rounded-lg" />
-              <div className="h-80 bg-white border border-slate-200 rounded-lg" />
+              <div className="h-16 bg-white border border-slate-200 rounded-xl" />
+              <div className="h-72 bg-white border border-slate-200 rounded-xl" />
             </div>
           ) : (
             <>
@@ -369,7 +372,7 @@ function AppContent() {
                   selectedWarehouseId={selectedWarehouseId}
                   onSelectWarehouse={handleSelectWarehouse}
                   soDate={soDate}
-                  onChangeSoDate={setSoDate}
+                  onChangeSoDate={handleChangeSoDate}
                   pallets={pallets}
                   soRecords={soRecords}
                   prefillTarget={prefillTarget}
@@ -384,11 +387,16 @@ function AppContent() {
                 <LiveSkuMap
                   user={user}
                   warehouses={warehouses}
+                  masterItems={masterItems}
+                  masterUnits={masterUnits}
                   masterPallets={masterPallets}
                   selectedWarehouseId={selectedWarehouseId}
                   onSelectWarehouse={handleSelectWarehouse}
                   pallets={pallets}
                   onStartScan={(target) => {
+                    if (target.soDate) {
+                      handleChangeSoDate(target.soDate);
+                    }
                     setPrefillTarget(target);
                     setActiveView('so-input');
                   }}
@@ -400,6 +408,8 @@ function AppContent() {
                 <SoHistoryDashboard
                   user={user}
                   warehouses={warehouses}
+                  masterItems={masterItems}
+                  masterUnits={masterUnits}
                   soRecords={soRecords}
                   onStartScan={() => setActiveView('so-input')}
                   onDataMutated={refreshState}
@@ -420,6 +430,7 @@ function AppContent() {
               {activeView === 'master-data' && user.role === 'spv' && (
                 <MasterDataManager
                   warehouses={warehouses}
+                  picAccounts={picAccounts}
                   masterItems={masterItems}
                   masterUnits={masterUnits}
                   masterPallets={masterPallets}

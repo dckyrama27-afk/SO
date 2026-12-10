@@ -24,6 +24,7 @@
     "pg": "^8.23.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "read-excel-file": "^9.3.25",
     "vite": "^8.3.0",
     "write-excel-file": "^4.1.10"
   },
