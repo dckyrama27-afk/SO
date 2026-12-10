@@ -30,11 +30,75 @@ function asString(value: unknown, maxLen: number): string {
   return value.trim().slice(0, maxLen);
 }
 
+const SESSION_COOKIE_NAME = 'pg_session';
+
 function extractBearerToken(req: Request): string {
   const header = req.headers.authorization;
   if (typeof header !== 'string') return '';
   const match = header.match(/^Bearer\s+([A-Za-z0-9_-]{16,128})$/);
   return match ? match[1] : '';
+}
+
+function extractCookieToken(req: Request): string {
+  const raw = req.headers.cookie;
+  if (typeof raw !== 'string') return '';
+  for (const part of raw.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === SESSION_COOKIE_NAME) {
+      const val = decodeURIComponent(part.slice(eqIdx + 1).trim());
+      if (/^[A-Za-z0-9_-]{16,128}$/.test(val)) return val;
+    }
+  }
+  return '';
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https') {
+    return true;
+  }
+  return req.secure === true;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAge = 7 * 24 * 60 * 60;
+  const secureAttrs = isHttpsRequest(req)
+    ? '; Secure; SameSite=None; Partitioned'
+    : '; SameSite=Lax';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAge}; HttpOnly${secureAttrs}`
+  );
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const secureAttrs = isHttpsRequest(req)
+    ? '; Secure; SameSite=None; Partitioned'
+    : '; SameSite=Lax';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly${secureAttrs}`
+  );
+}
+
+function verifyCookieCsrf(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  if (req.headers['x-requested-with'] === 'PalletGrid') return true;
+
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  if (typeof origin === 'string' && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 async function requireAuth(
@@ -43,11 +107,19 @@ async function requireAuth(
   next: NextFunction
 ): Promise<void> {
   try {
-    const token = extractBearerToken(req);
+    const bearerToken = extractBearerToken(req);
+    const cookieToken = bearerToken ? '' : extractCookieToken(req);
+    const token = bearerToken || cookieToken;
+
     if (!token) {
       res.status(401).json({ error: 'Sesi tidak ditemukan. Silakan masuk terlebih dahulu.' });
       return;
     }
+    if (!bearerToken && cookieToken && !verifyCookieCsrf(req)) {
+      res.status(403).json({ error: 'Permintaan lintas-situs ditolak.' });
+      return;
+    }
+
     const user = await verifySessionToken(token);
     if (!user) {
       res.status(401).json({ error: 'Sesi berakhir atau tidak valid. Silakan masuk kembali.' });
@@ -118,6 +190,7 @@ export function createApiApp() {
         role: 'supervisor',
       });
       const token = await createSessionToken(user.uid);
+      setSessionCookie(req, res, token);
       res.status(201).json({ user, token });
     } catch (err) {
       if (err instanceof Error && err.message === 'EMAIL_EXISTS') {
@@ -154,6 +227,7 @@ export function createApiApp() {
         role: 'operator',
       });
       const token = await createSessionToken(user.uid);
+      setSessionCookie(req, res, token);
       res.status(201).json({ user, token });
     } catch (err) {
       if (err instanceof Error && (err.message === 'EMAIL_EXISTS' || err.message.includes('unique'))) {
@@ -176,6 +250,7 @@ export function createApiApp() {
         }
         const user = await ensureEnvSupervisorUser();
         const token = await createSessionToken(user.uid);
+        setSessionCookie(req, res, token);
         res.json({ user, token });
         return;
       }
@@ -194,6 +269,7 @@ export function createApiApp() {
         return;
       }
       const token = await createSessionToken(user.uid);
+      setSessionCookie(req, res, token);
       res.json({ user, token });
     } catch (err) {
       next(err);
@@ -204,11 +280,13 @@ export function createApiApp() {
     res.json({ user: req.user });
   });
 
-  app.post('/api/auth/logout', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+  app.post('/api/auth/logout', async (req: AuthenticatedRequest, res, next) => {
     try {
-      if (req.authToken) {
-        await revokeSessionToken(req.authToken);
+      const token = extractBearerToken(req) || extractCookieToken(req);
+      if (token) {
+        await revokeSessionToken(token);
       }
+      clearSessionCookie(req, res);
       res.json({ ok: true });
     } catch (err) {
       next(err);

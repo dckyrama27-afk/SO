@@ -8,6 +8,15 @@ import type {
 
 let inMemoryToken = '';
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 export function setAuthToken(token: string) {
   inMemoryToken = token;
 }
@@ -18,6 +27,7 @@ export function getAuthToken(): string {
 
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
+  headers.set('X-Requested-With', 'PalletGrid');
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -28,13 +38,26 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
   const response = await fetch(path, {
     ...options,
     headers,
+    credentials: 'include',
   });
 
   const payload = (await response.json().catch(() => ({}))) as { error?: string } & T;
   if (!response.ok) {
-    throw new Error(payload.error || `Permintaan gagal (${response.status}).`);
+    throw new ApiError(payload.error || `Permintaan gagal (${response.status}).`, response.status);
   }
   return payload;
+}
+
+export async function restoreSession(): Promise<UserProfile | null> {
+  try {
+    const data = await apiRequest<{ user: UserProfile }>('/api/auth/me');
+    return data.user;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 export async function fetchAuthStatus(): Promise<{
@@ -85,9 +108,7 @@ export async function loginOperator(input: {
 
 export async function logoutOperator(): Promise<void> {
   try {
-    if (inMemoryToken) {
-      await apiRequest('/api/auth/logout', { method: 'POST' });
-    }
+    await apiRequest('/api/auth/logout', { method: 'POST' });
   } finally {
     setAuthToken('');
   }

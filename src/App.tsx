@@ -15,7 +15,13 @@ import { SoHistoryDashboard } from './components/SoHistoryDashboard';
 import { StockOpnameWorkspace } from './components/StockOpnameWorkspace';
 import { WarehouseManager } from './components/WarehouseManager';
 import { getTodayLocalDate } from './lib/palletUtils';
-import { fetchWmsState, logoutOperator, setAuthToken } from './services/wmsService';
+import {
+  ApiError,
+  fetchWmsState,
+  logoutOperator,
+  restoreSession,
+  setAuthToken,
+} from './services/wmsService';
 import type { AppView, PalletSku, SoRecord, UserProfile, Warehouse } from './types/wms';
 
 const STORAGE_WH_KEY = 'palletgrid_selected_warehouse';
@@ -28,6 +34,7 @@ const NAV_ITEMS: { id: AppView; label: string; icon: typeof ScanBarcode }[] = [
 ];
 
 function AppContent() {
+  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
 
   const [activeView, setActiveView] = useState<AppView>('so-input');
@@ -49,6 +56,25 @@ function AppContent() {
   const [soDate, setSoDate] = useState<string>(getTodayLocalDate);
   const [prefillPalletNo, setPrefillPalletNo] = useState<string | null>(null);
 
+  useEffect(() => {
+    let mounted = true;
+    void restoreSession()
+      .then((restoredUser) => {
+        if (mounted && restoredUser) {
+          setUser(restoredUser);
+        }
+      })
+      .catch(() => {
+        // Ignore transient startup network errors; login screen remains available
+      })
+      .finally(() => {
+        if (mounted) setAuthReady(true);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   const refreshState = useCallback(async () => {
     if (!user) return;
     try {
@@ -58,12 +84,11 @@ function AppContent() {
       setSoRecords(state.soRecords);
       setDataError(null);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('Sesi')) {
+      if (err instanceof ApiError && err.status === 401) {
         setAuthToken('');
         setUser(null);
       } else {
-        setDataError(msg);
+        setDataError(err instanceof Error ? err.message : String(err));
       }
     } finally {
       setDataLoading(false);
@@ -86,7 +111,7 @@ function AppContent() {
       if (document.visibilityState === 'visible') {
         void refreshState();
       }
-    }, 5000);
+    }, 8000);
 
     return () => {
       window.clearInterval(intervalId);
@@ -130,6 +155,14 @@ function AppContent() {
     () => NAV_ITEMS.find((item) => item.id === activeView)?.label || 'Workspace',
     [activeView]
   );
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="text-sm text-slate-500">Memeriksa sesi pengguna...</div>
+      </div>
+    );
+  }
 
   if (!user) {
     return <LoginScreen onAuthenticated={(authedUser) => setUser(authedUser)} />;

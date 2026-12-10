@@ -155,7 +155,7 @@ function readLocalStore(): LocalStoreData {
 
 function writeLocalStore(data: LocalStoreData): void {
   const filePath = getLocalStorePath();
-  const tmpPath = `${filePath}.tmp`;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
   fs.renameSync(tmpPath, filePath);
 }
