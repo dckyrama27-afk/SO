@@ -1,0 +1,6 @@
+{
+  "name": "PalletGrid WMS",
+  "description": "Sistem Stock Opname gudang dengan pemindai barcode pallet, laporan riwayat SO per rentang tanggal, dan peta SKU real-time berbasis nomor pallet.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
