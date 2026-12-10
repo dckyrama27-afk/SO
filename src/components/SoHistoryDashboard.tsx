@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
 import { Calendar, Download, Search, Trash2, Warehouse as WarehouseIcon } from 'lucide-react';
 import {
   evaluateExpiry,
@@ -8,13 +7,14 @@ import {
   getTodayLocalDate,
 } from '../lib/palletUtils';
 import { deleteSoRecord } from '../services/wmsService';
-import type { SoRecord, Warehouse } from '../types/wms';
+import type { SoRecord, UserProfile, Warehouse } from '../types/wms';
 
 interface SoHistoryDashboardProps {
-  user: User;
+  user: UserProfile;
   warehouses: Warehouse[];
   soRecords: SoRecord[];
   onStartScan: () => void;
+  onDataMutated: () => Promise<void>;
 }
 
 function escapeCsvCell(val: string | number): string {
@@ -30,6 +30,7 @@ export function SoHistoryDashboard({
   warehouses,
   soRecords,
   onStartScan,
+  onDataMutated,
 }: SoHistoryDashboardProps) {
   const [startDate, setStartDate] = useState<string>(getMonthStartLocalDate);
   const [endDate, setEndDate] = useState<string>(getTodayLocalDate);
@@ -324,10 +325,10 @@ export function SoHistoryDashboard({
                         {rec.operatorName}
                       </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        {rec.operatorUid === user.uid ? (
+                        {rec.operatorUid === user.uid || user.role === 'supervisor' ? (
                           <button
                             type="button"
-                            onClick={() => void deleteSoRecord(rec.id)}
+                            onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
                             title="Hapus baris riwayat"
                             className="p-1 text-slate-400 hover:text-red-700 transition-colors cursor-pointer"
                           >

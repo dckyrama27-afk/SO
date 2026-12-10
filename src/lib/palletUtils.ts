@@ -84,9 +84,10 @@ export function evaluateExpiry(expDate: string, referenceDateStr?: string): Expi
   return { status: 'ok', label: 'Aman', daysLeft };
 }
 
-export function formatTimestampId(ts?: { toDate?: () => Date } | null): string {
-  if (!ts || typeof ts.toDate !== 'function') return '-';
-  const d = ts.toDate();
+export function formatTimestampId(ts?: string | null): string {
+  if (!ts) return '-';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '-';
   return d.toLocaleTimeString('id-ID', {
     hour: '2-digit',
     minute: '2-digit',

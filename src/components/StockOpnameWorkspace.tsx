@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   Calendar,
   Camera,
@@ -19,11 +18,17 @@ import {
   parseZonesList,
 } from '../lib/palletUtils';
 import { deleteSoRecord, initializeStandardWarehouses, submitStockOpname } from '../services/wmsService';
-import { BLUEPRINT_LIMITS, type PalletSku, type SoRecord, type Warehouse } from '../types/wms';
+import {
+  BLUEPRINT_LIMITS,
+  type PalletSku,
+  type SoRecord,
+  type UserProfile,
+  type Warehouse,
+} from '../types/wms';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface StockOpnameWorkspaceProps {
-  user: User;
+  user: UserProfile;
   warehouses: Warehouse[];
   selectedWarehouseId: string;
   onSelectWarehouse: (warehouseId: string) => void;
@@ -35,6 +40,7 @@ interface StockOpnameWorkspaceProps {
   onClearPrefill: () => void;
   onOpenSkuMap: () => void;
   onOpenWarehouses: () => void;
+  onDataMutated: () => Promise<void>;
 }
 
 const STANDARD_UNITS = ['Karton', 'Box', 'Pcs', 'Sak', 'Drum', 'Kg', 'Liter', 'Pallet'];
@@ -52,6 +58,7 @@ export function StockOpnameWorkspace({
   onClearPrefill,
   onOpenSkuMap,
   onOpenWarehouses,
+  onDataMutated,
 }: StockOpnameWorkspaceProps) {
   const [palletNo, setPalletNo] = useState('');
   const [itemName, setItemName] = useState('');
@@ -177,23 +184,20 @@ export function StockOpnameWorkspace({
           ? Number(bayOverride)
           : undefined;
 
-      await submitStockOpname(
-        {
-          warehouseId: activeWarehouse.id,
-          soDate,
-          palletNo,
-          itemName,
-          unit: effectiveUnit,
-          quantity: Number.isFinite(parsedQty) ? parsedQty : 1,
-          expDate,
-          notes,
-          zoneOverride: zoneOverride || undefined,
-          bayOverride: parsedBay,
-        },
-        activeWarehouse,
-        user
-      );
+      await submitStockOpname({
+        warehouseId: activeWarehouse.id,
+        soDate,
+        palletNo,
+        itemName,
+        unit: effectiveUnit,
+        quantity: Number.isFinite(parsedQty) ? parsedQty : 1,
+        expDate,
+        notes,
+        zoneOverride: zoneOverride || undefined,
+        bayOverride: parsedBay,
+      });
 
+      await onDataMutated();
       setFeedback({
         type: 'success',
         message: `Pallet ${normalizePalletCode(palletNo)} berhasil dicatat ke riwayat SO dan peta SKU.`,
@@ -220,7 +224,8 @@ export function StockOpnameWorkspace({
     setIsInitializingWh(true);
     setFeedback(null);
     try {
-      await initializeStandardWarehouses(user);
+      await initializeStandardWarehouses();
+      await onDataMutated();
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -667,10 +672,10 @@ export function StockOpnameWorkspace({
                         {rec.unit} · {rec.operatorName}
                       </p>
                     </div>
-                    {rec.operatorUid === user.uid && (
+                    {(rec.operatorUid === user.uid || user.role === 'supervisor') && (
                       <button
                         type="button"
-                        onClick={() => void deleteSoRecord(rec.id)}
+                        onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
                         title="Hapus entri"
                         className="p-1.5 text-slate-400 hover:text-red-700 rounded transition-colors cursor-pointer shrink-0"
                       >

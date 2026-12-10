@@ -1,10 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ClipboardList,
   LogOut,
@@ -20,15 +14,9 @@ import { LoginScreen } from './components/LoginScreen';
 import { SoHistoryDashboard } from './components/SoHistoryDashboard';
 import { StockOpnameWorkspace } from './components/StockOpnameWorkspace';
 import { WarehouseManager } from './components/WarehouseManager';
-import { auth, googleProvider } from './lib/firebase';
 import { getTodayLocalDate } from './lib/palletUtils';
-import {
-  ensureUserProfile,
-  subscribePallets,
-  subscribeSoRecords,
-  subscribeWarehouses,
-} from './services/wmsService';
-import type { AppView, PalletSku, SoRecord, Warehouse } from './types/wms';
+import { fetchWmsState, logoutOperator, setAuthToken } from './services/wmsService';
+import type { AppView, PalletSku, SoRecord, UserProfile, Warehouse } from './types/wms';
 
 const STORAGE_WH_KEY = 'palletgrid_selected_warehouse';
 
@@ -40,10 +28,7 @@ const NAV_ITEMS: { id: AppView; label: string; icon: typeof ScanBarcode }[] = [
 ];
 
 function AppContent() {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [isSigningIn, setIsSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
 
   const [activeView, setActiveView] = useState<AppView>('so-input');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -51,7 +36,7 @@ function AppContent() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [pallets, setPallets] = useState<PalletSku[]>([]);
   const [soRecords, setSoRecords] = useState<SoRecord[]>([]);
-  const [dataLoading, setDataLoading] = useState(true);
+  const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
 
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string>(() => {
@@ -64,23 +49,29 @@ function AppContent() {
   const [soDate, setSoDate] = useState<string>(getTodayLocalDate);
   const [prefillPalletNo, setPrefillPalletNo] = useState<string | null>(null);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser) {
-        void ensureUserProfile(nextUser).catch((err) => {
-          setDataError(err instanceof Error ? err.message : String(err));
-        });
+  const refreshState = useCallback(async () => {
+    if (!user) return;
+    try {
+      const state = await fetchWmsState();
+      setWarehouses(state.warehouses);
+      setPallets(state.pallets);
+      setSoRecords(state.soRecords);
+      setDataError(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('Sesi')) {
+        setAuthToken('');
+        setUser(null);
+      } else {
+        setDataError(msg);
       }
-    });
-    return unsub;
-  }, []);
-
-  const uid = user?.uid || '';
+    } finally {
+      setDataLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => {
-    if (!authReady || !uid) {
+    if (!user) {
       setWarehouses([]);
       setPallets([]);
       setSoRecords([]);
@@ -89,32 +80,18 @@ function AppContent() {
     }
 
     setDataLoading(true);
-    setDataError(null);
+    void refreshState();
 
-    const handleErr = (err: Error) => {
-      setDataError(err.message);
-      setDataLoading(false);
-    };
-
-    const unsubWh = subscribeWarehouses((list) => {
-      setWarehouses(list);
-      setDataLoading(false);
-    }, handleErr);
-
-    const unsubPallets = subscribePallets((list) => {
-      setPallets(list);
-    }, handleErr);
-
-    const unsubRecords = subscribeSoRecords((list) => {
-      setSoRecords(list);
-    }, handleErr);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshState();
+      }
+    }, 5000);
 
     return () => {
-      unsubWh();
-      unsubPallets();
-      unsubRecords();
+      window.clearInterval(intervalId);
     };
-  }, [authReady, uid]);
+  }, [user, refreshState]);
 
   useEffect(() => {
     if (warehouses.length === 0) return;
@@ -139,23 +116,9 @@ function AppContent() {
     }
   };
 
-  const handleLogin = async () => {
-    setIsSigningIn(true);
-    setAuthError(null);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(msg);
-      }
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
   const handleLogout = async () => {
-    await signOut(auth);
+    await logoutOperator();
+    setUser(null);
   };
 
   const activeWarehouse = useMemo(
@@ -168,22 +131,8 @@ function AppContent() {
     [activeView]
   );
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm text-slate-500">Memeriksa sesi autentikasi...</div>
-      </div>
-    );
-  }
-
   if (!user) {
-    return (
-      <LoginScreen
-        onLogin={() => void handleLogin()}
-        isSigningIn={isSigningIn}
-        errorMessage={authError}
-      />
-    );
+    return <LoginScreen onAuthenticated={(authedUser) => setUser(authedUser)} />;
   }
 
   return (
@@ -235,7 +184,9 @@ function AppContent() {
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
-                  <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-700' : 'text-slate-400'}`} />
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-700' : 'text-slate-400'}`}
+                  />
                   <span className="truncate">{item.label}</span>
                 </button>
               );
@@ -245,9 +196,7 @@ function AppContent() {
 
         <div className="p-4 border-t border-slate-200 space-y-3">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-slate-900 truncate">
-              {user.displayName || 'Operator Gudang'}
-            </p>
+            <p className="text-xs font-medium text-slate-900 truncate">{user.displayName}</p>
             <p className="text-xs text-slate-500 truncate">{user.email}</p>
           </div>
           <button
@@ -276,7 +225,9 @@ function AppContent() {
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
               <span className="text-slate-500 truncate hidden sm:inline">
-                {activeWarehouse ? `${activeWarehouse.code} · ${activeWarehouse.name}` : 'Pilih Gudang'}
+                {activeWarehouse
+                  ? `${activeWarehouse.code} · ${activeWarehouse.name}`
+                  : 'Pilih Gudang'}
               </span>
               <span aria-hidden="true" className="text-slate-300 hidden sm:inline">
                 /
@@ -336,12 +287,12 @@ function AppContent() {
                   onClearPrefill={() => setPrefillPalletNo(null)}
                   onOpenSkuMap={() => setActiveView('sku-map')}
                   onOpenWarehouses={() => setActiveView('warehouses')}
+                  onDataMutated={refreshState}
                 />
               )}
 
               {activeView === 'sku-map' && (
                 <LiveSkuMap
-                  user={user}
                   warehouses={warehouses}
                   selectedWarehouseId={selectedWarehouseId}
                   onSelectWarehouse={handleSelectWarehouse}
@@ -350,6 +301,7 @@ function AppContent() {
                     setPrefillPalletNo(palletNo);
                     setActiveView('so-input');
                   }}
+                  onDataMutated={refreshState}
                 />
               )}
 
@@ -359,17 +311,18 @@ function AppContent() {
                   warehouses={warehouses}
                   soRecords={soRecords}
                   onStartScan={() => setActiveView('so-input')}
+                  onDataMutated={refreshState}
                 />
               )}
 
               {activeView === 'warehouses' && (
                 <WarehouseManager
-                  user={user}
                   warehouses={warehouses}
                   pallets={pallets}
                   selectedWarehouseId={selectedWarehouseId}
                   onSelectWarehouse={handleSelectWarehouse}
                   onProceedToScan={() => setActiveView('so-input')}
+                  onDataMutated={refreshState}
                 />
               )}
             </>

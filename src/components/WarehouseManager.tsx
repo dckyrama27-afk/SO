@@ -1,26 +1,25 @@
 import React, { useState } from 'react';
-import type { User } from 'firebase/auth';
 import { Check, Plus, Warehouse as WarehouseIcon } from 'lucide-react';
 import { parseZonesList } from '../lib/palletUtils';
 import { createWarehouse, initializeStandardWarehouses } from '../services/wmsService';
 import { BLUEPRINT_LIMITS, type PalletSku, type Warehouse } from '../types/wms';
 
 interface WarehouseManagerProps {
-  user: User;
   warehouses: Warehouse[];
   pallets: PalletSku[];
   selectedWarehouseId: string;
   onSelectWarehouse: (warehouseId: string) => void;
   onProceedToScan: () => void;
+  onDataMutated: () => Promise<void>;
 }
 
 export function WarehouseManager({
-  user,
   warehouses,
   pallets,
   selectedWarehouseId,
   onSelectWarehouse,
   onProceedToScan,
+  onDataMutated,
 }: WarehouseManagerProps) {
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
@@ -38,16 +37,14 @@ export function WarehouseManager({
     setSuccessMsg(null);
     setIsSaving(true);
     try {
-      const newId = await createWarehouse(
-        {
-          code,
-          name,
-          location,
-          zones,
-          baysPerZone: Number(baysPerZone),
-        },
-        user
-      );
+      const newId = await createWarehouse({
+        code,
+        name,
+        location,
+        zones,
+        baysPerZone: Number(baysPerZone),
+      });
+      await onDataMutated();
       onSelectWarehouse(newId);
       setCode('');
       setName('');
@@ -65,7 +62,8 @@ export function WarehouseManager({
     setSuccessMsg(null);
     setIsLoadingPresets(true);
     try {
-      await initializeStandardWarehouses(user);
+      await initializeStandardWarehouses();
+      await onDataMutated();
       setSuccessMsg('Daftar gudang standar berhasil dimuat.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat gudang standar.');

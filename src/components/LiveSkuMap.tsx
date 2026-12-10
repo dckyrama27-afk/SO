@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
 import { Eraser, MapPin, ScanBarcode, Search, Warehouse as WarehouseIcon } from 'lucide-react';
 import {
   evaluateExpiry,
@@ -11,12 +10,12 @@ import { clearPalletSlot } from '../services/wmsService';
 import type { PalletSku, Warehouse } from '../types/wms';
 
 interface LiveSkuMapProps {
-  user: User;
   warehouses: Warehouse[];
   selectedWarehouseId: string;
   onSelectWarehouse: (warehouseId: string) => void;
   pallets: PalletSku[];
   onScanPallet: (palletNo: string) => void;
+  onDataMutated: () => Promise<void>;
 }
 
 type MapFilter = 'all' | 'occupied' | 'empty' | 'expiring';
@@ -30,12 +29,12 @@ interface GridSlot {
 }
 
 export function LiveSkuMap({
-  user,
   warehouses,
   selectedWarehouseId,
   onSelectWarehouse,
   pallets,
   onScanPallet,
+  onDataMutated,
 }: LiveSkuMapProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<MapFilter>('all');
@@ -172,7 +171,8 @@ export function LiveSkuMap({
   const handleClearPallet = async (palletDocId: string) => {
     setIsClearing(true);
     try {
-      await clearPalletSlot(palletDocId, user);
+      await clearPalletSlot(palletDocId);
+      await onDataMutated();
     } finally {
       setIsClearing(false);
     }

@@ -1,5 +1,3 @@
-import type { Timestamp } from 'firebase/firestore';
-
 export const BLUEPRINT_LIMITS = {
   PALLET_NO_MIN: 2,
   PALLET_NO_MAX: 48,
@@ -25,8 +23,7 @@ export interface UserProfile {
   displayName: string;
   email: string;
   role: 'operator' | 'supervisor';
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: string;
 }
 
 export interface Warehouse {
@@ -38,8 +35,8 @@ export interface Warehouse {
   baysPerZone: number;
   isShared: boolean;
   ownerId: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface PalletSku {
@@ -57,8 +54,8 @@ export interface PalletSku {
   isShared: boolean;
   operatorUid: string;
   operatorName: string;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface SoRecord {
@@ -75,7 +72,7 @@ export interface SoRecord {
   isShared: boolean;
   operatorUid: string;
   operatorName: string;
-  createdAt?: Timestamp;
+  createdAt?: string;
 }
 
 export interface StockOpnameInput {
