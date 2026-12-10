@@ -3,10 +3,14 @@ import type {
   MasterPallet,
   MasterUnit,
   PalletSku,
+  PicOptionInfo,
   SoRecord,
   StockOpnameInput,
   UserProfile,
+  UserRole,
   Warehouse,
+  WarehouseZone,
+  ZoneType,
 } from '../types/wms';
 
 let inMemoryToken = '';
@@ -51,6 +55,13 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
   return payload;
 }
 
+export async function fetchPicOptions(): Promise<{
+  pics: PicOptionInfo[];
+  hasWarehouses: boolean;
+}> {
+  return apiRequest('/api/auth/pic-options');
+}
+
 export async function restoreSession(): Promise<UserProfile | null> {
   try {
     const data = await apiRequest<{ user: UserProfile }>('/api/auth/me');
@@ -63,10 +74,13 @@ export async function restoreSession(): Promise<UserProfile | null> {
   }
 }
 
-export async function loginWithPic(picName: string): Promise<{ user: UserProfile; token: string }> {
+export async function loginWithRole(
+  role: UserRole,
+  picName: string
+): Promise<{ user: UserProfile; token: string }> {
   const data = await apiRequest<{ user: UserProfile; token: string }>('/api/auth/pic', {
     method: 'POST',
-    body: JSON.stringify({ picName }),
+    body: JSON.stringify({ role, picName }),
   });
   setAuthToken(data.token);
   return data;
@@ -78,6 +92,12 @@ export async function logoutOperator(): Promise<void> {
   } finally {
     setAuthToken('');
   }
+}
+
+export async function releaseStaffSession(staffUid: string): Promise<void> {
+  await apiRequest(`/api/sessions/staff/${encodeURIComponent(staffUid)}`, {
+    method: 'DELETE',
+  });
 }
 
 export interface WmsStateResponse {
@@ -97,8 +117,9 @@ export async function createWarehouse(input: {
   code?: string;
   name: string;
   location: string;
-  zones: string;
-  baysPerZone: number;
+  zones?: string;
+  baysPerZone?: number;
+  customZones?: WarehouseZone[];
   pics: string[];
 }): Promise<Warehouse> {
   const data = await apiRequest<{ warehouse: Warehouse }>('/api/warehouses', {
@@ -115,6 +136,7 @@ export async function updateWarehouse(
     location?: string;
     zones?: string;
     baysPerZone?: number;
+    customZones?: WarehouseZone[];
     pics?: string[];
   }
 ): Promise<Warehouse> {
@@ -124,6 +146,32 @@ export async function updateWarehouse(
       method: 'PATCH',
       body: JSON.stringify(updates),
     }
+  );
+  return data.warehouse;
+}
+
+export async function addWarehouseZone(
+  warehouseId: string,
+  input: {
+    name: string;
+    type: ZoneType;
+    code?: string;
+    temperature?: string;
+  }
+): Promise<{ warehouse: Warehouse; zone: WarehouseZone }> {
+  return apiRequest(`/api/warehouses/${encodeURIComponent(warehouseId)}/zones`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteWarehouseZone(
+  warehouseId: string,
+  zoneId: string
+): Promise<Warehouse> {
+  const data = await apiRequest<{ warehouse: Warehouse }>(
+    `/api/warehouses/${encodeURIComponent(warehouseId)}/zones/${encodeURIComponent(zoneId)}`,
+    { method: 'DELETE' }
   );
   return data.warehouse;
 }
@@ -164,6 +212,7 @@ export async function deleteMasterUnit(id: string): Promise<void> {
 
 export async function createMasterPallets(input: {
   warehouseId: string;
+  zoneId?: string;
   palletNo?: string;
   palletNos?: string[];
 }): Promise<MasterPallet[]> {

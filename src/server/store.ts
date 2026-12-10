@@ -7,15 +7,20 @@ import type {
   MasterPallet,
   MasterUnit,
   PalletSku,
+  PicOptionInfo,
   SoRecord,
   UserProfile,
+  UserRole,
   Warehouse,
+  WarehouseZone,
+  ZoneType,
 } from '../types/wms.ts';
 
 interface StoredSession {
   tokenHash: string;
   uid: string;
   expiresAt: string;
+  lastActiveAt: string;
   createdAt: string;
 }
 
@@ -41,6 +46,8 @@ const DEFAULT_DATA: LocalStoreData = {
   soRecords: [],
 };
 
+const ACTIVE_STAFF_WINDOW_MS = 2 * 60 * 1000;
+
 let poolInstance: Pool | null = null;
 let schemaInitPromise: Promise<void> | null = null;
 
@@ -57,6 +64,9 @@ function getPool(): Pool {
       ssl: isLocal ? undefined : { rejectUnauthorized: false },
       max: 5,
     });
+    poolInstance.on('error', (err) => {
+      console.error('Postgres pool idle error:', err);
+    });
   }
   return poolInstance;
 }
@@ -72,15 +82,17 @@ async function ensurePostgresSchema(): Promise<void> {
           display_name TEXT NOT NULL,
           email TEXT UNIQUE NOT NULL,
           password_hash TEXT NOT NULL DEFAULT 'pic-only',
-          role TEXT NOT NULL DEFAULT 'pic',
+          role TEXT NOT NULL DEFAULT 'staff',
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
         CREATE TABLE IF NOT EXISTS wms_sessions (
           token_hash TEXT PRIMARY KEY,
           uid TEXT NOT NULL REFERENCES wms_users(uid) ON DELETE CASCADE,
           expires_at TIMESTAMPTZ NOT NULL,
+          last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        ALTER TABLE wms_sessions ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
         CREATE TABLE IF NOT EXISTS wms_warehouses (
           id TEXT PRIMARY KEY,
           code TEXT NOT NULL,
@@ -88,6 +100,7 @@ async function ensurePostgresSchema(): Promise<void> {
           location TEXT NOT NULL DEFAULT '',
           zones TEXT NOT NULL,
           bays_per_zone INTEGER NOT NULL,
+          custom_zones_json TEXT NOT NULL DEFAULT '[]',
           pics_json TEXT NOT NULL DEFAULT '[]',
           is_shared BOOLEAN NOT NULL DEFAULT TRUE,
           owner_id TEXT NOT NULL,
@@ -95,6 +108,7 @@ async function ensurePostgresSchema(): Promise<void> {
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
         ALTER TABLE wms_warehouses ADD COLUMN IF NOT EXISTS pics_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE wms_warehouses ADD COLUMN IF NOT EXISTS custom_zones_json TEXT NOT NULL DEFAULT '[]';
         CREATE TABLE IF NOT EXISTS wms_master_items (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
@@ -110,14 +124,20 @@ async function ensurePostgresSchema(): Promise<void> {
           id TEXT PRIMARY KEY,
           warehouse_id TEXT NOT NULL REFERENCES wms_warehouses(id) ON DELETE CASCADE,
           pallet_no TEXT NOT NULL,
+          zone_id TEXT NOT NULL DEFAULT '',
           zone TEXT NOT NULL DEFAULT 'Overflow',
           bay INTEGER NOT NULL DEFAULT 0,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        ALTER TABLE wms_master_pallets ADD COLUMN IF NOT EXISTS zone_id TEXT NOT NULL DEFAULT '';
         CREATE TABLE IF NOT EXISTS wms_pallets (
           id TEXT PRIMARY KEY,
           warehouse_id TEXT NOT NULL REFERENCES wms_warehouses(id) ON DELETE CASCADE,
-          pallet_no TEXT NOT NULL,
+          zone_id TEXT NOT NULL DEFAULT '',
+          zone_name TEXT NOT NULL DEFAULT '',
+          zone_type TEXT NOT NULL DEFAULT 'racking',
+          entry_mode TEXT NOT NULL DEFAULT 'pallet',
+          pallet_no TEXT NOT NULL DEFAULT '',
           zone TEXT NOT NULL,
           bay INTEGER NOT NULL,
           item_name TEXT NOT NULL,
@@ -132,12 +152,20 @@ async function ensurePostgresSchema(): Promise<void> {
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        ALTER TABLE wms_pallets ADD COLUMN IF NOT EXISTS zone_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE wms_pallets ADD COLUMN IF NOT EXISTS zone_name TEXT NOT NULL DEFAULT '';
+        ALTER TABLE wms_pallets ADD COLUMN IF NOT EXISTS zone_type TEXT NOT NULL DEFAULT 'racking';
+        ALTER TABLE wms_pallets ADD COLUMN IF NOT EXISTS entry_mode TEXT NOT NULL DEFAULT 'pallet';
         CREATE TABLE IF NOT EXISTS wms_so_records (
           id TEXT PRIMARY KEY,
           warehouse_id TEXT NOT NULL REFERENCES wms_warehouses(id) ON DELETE CASCADE,
           warehouse_name TEXT NOT NULL,
+          zone_id TEXT NOT NULL DEFAULT '',
+          zone_name TEXT NOT NULL DEFAULT '',
+          zone_type TEXT NOT NULL DEFAULT 'racking',
+          entry_mode TEXT NOT NULL DEFAULT 'pallet',
           so_date TEXT NOT NULL,
-          pallet_no TEXT NOT NULL,
+          pallet_no TEXT NOT NULL DEFAULT '',
           item_name TEXT NOT NULL,
           unit TEXT NOT NULL,
           quantity DOUBLE PRECISION NOT NULL,
@@ -148,6 +176,10 @@ async function ensurePostgresSchema(): Promise<void> {
           operator_name TEXT NOT NULL,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        ALTER TABLE wms_so_records ADD COLUMN IF NOT EXISTS zone_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE wms_so_records ADD COLUMN IF NOT EXISTS zone_name TEXT NOT NULL DEFAULT '';
+        ALTER TABLE wms_so_records ADD COLUMN IF NOT EXISTS zone_type TEXT NOT NULL DEFAULT 'racking';
+        ALTER TABLE wms_so_records ADD COLUMN IF NOT EXISTS entry_mode TEXT NOT NULL DEFAULT 'pallet';
       `);
     })();
   }
@@ -158,7 +190,12 @@ function getLocalStorePath(): string {
   const baseDir = path.resolve(process.cwd(), '.data');
   try {
     fs.mkdirSync(baseDir, { recursive: true });
-    return path.resolve(baseDir, 'wms-store.json');
+    fs.accessSync(baseDir, fs.constants.W_OK);
+    const candidate = path.resolve(baseDir, 'wms-store.json');
+    if (fs.existsSync(candidate)) {
+      fs.accessSync(candidate, fs.constants.W_OK);
+    }
+    return candidate;
   } catch {
     return path.resolve('/tmp', 'palletgrid-wms-store.json');
   }
@@ -198,6 +235,24 @@ function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+function normalizeRole(raw: string): UserRole {
+  if (raw === 'spv' || raw === 'leader' || raw === 'staff') return raw;
+  return 'staff';
+}
+
+function normalizeZoneType(raw: string): ZoneType {
+  if (
+    raw === 'racking' ||
+    raw === 'kontainer' ||
+    raw === 'freezer' ||
+    raw === 'chiller' ||
+    raw === 'cold_storage'
+  ) {
+    return raw;
+  }
+  return 'racking';
+}
+
 function parsePicsJson(raw: string): string[] {
   try {
     const arr = JSON.parse(raw);
@@ -207,71 +262,234 @@ function parsePicsJson(raw: string): string[] {
   }
 }
 
+function parseCustomZonesJson(raw: string): WarehouseZone[] {
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((z): z is WarehouseZone => Boolean(z && typeof z.id === 'string' && typeof z.name === 'string'))
+      .map((z) => ({
+        id: z.id,
+        name: z.name,
+        type: normalizeZoneType(z.type),
+        code: typeof z.code === 'string' ? z.code : '',
+        temperature: typeof z.temperature === 'string' ? z.temperature : undefined,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function makeSlug(name: string): string {
+  return (
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'user'
+  );
+}
+
 export function getStorageMode(): 'postgres' | 'local' {
   return hasDatabaseUrl() ? 'postgres' : 'local';
 }
 
-export async function loginOrCreatePic(picName: string): Promise<UserProfile> {
-  const cleanName = picName.trim().slice(0, 80);
-  const slug = cleanName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '') || 'pic';
-  const syntheticEmail = `${slug}@pic.palletgrid.local`;
-  const now = new Date().toISOString();
+export async function listPicOptions(): Promise<{
+  pics: PicOptionInfo[];
+  hasWarehouses: boolean;
+}> {
+  const cutoffIso = new Date(Date.now() - ACTIVE_STAFF_WINDOW_MS).toISOString();
+  const nowIso = new Date().toISOString();
 
   if (hasDatabaseUrl()) {
     await ensurePostgresSchema();
     const pool = getPool();
+    const [whRes, activeRes] = await Promise.all([
+      pool.query<{ id: string; name: string; pics_json: string }>(
+        'SELECT id, name, pics_json FROM wms_warehouses ORDER BY code ASC'
+      ),
+      pool.query<{ uid: string }>(
+        `SELECT DISTINCT u.uid
+         FROM wms_sessions s
+         JOIN wms_users u ON u.uid = s.uid
+         WHERE u.role = 'staff' AND s.expires_at > $1 AND s.last_active_at > $2`,
+        [nowIso, cutoffIso]
+      ),
+    ]);
+
+    const onlineUids = new Set(activeRes.rows.map((r) => r.uid));
+    const picMap = new Map<string, PicOptionInfo>();
+
+    for (const wh of whRes.rows) {
+      for (const rawPic of parsePicsJson(wh.pics_json)) {
+        const clean = rawPic.trim();
+        if (!clean) continue;
+        const slug = makeSlug(clean);
+        const uid = `staff_${slug}`;
+        const existing = picMap.get(slug);
+        if (existing) {
+          if (!existing.warehouseIds.includes(wh.id)) {
+            existing.warehouseIds.push(wh.id);
+            existing.warehouseNames.push(wh.name);
+          }
+        } else {
+          picMap.set(slug, {
+            name: clean,
+            warehouseIds: [wh.id],
+            warehouseNames: [wh.name],
+            isOnline: onlineUids.has(uid),
+            uid,
+          });
+        }
+      }
+    }
+
+    return {
+      pics: Array.from(picMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'id')),
+      hasWarehouses: whRes.rows.length > 0,
+    };
+  }
+
+  const store = readLocalStore();
+  const cutoffMs = Date.now() - ACTIVE_STAFF_WINDOW_MS;
+  const nowMs = Date.now();
+  const onlineUids = new Set(
+    store.sessions
+      .filter((s) => new Date(s.expiresAt).getTime() > nowMs && new Date(s.lastActiveAt).getTime() > cutoffMs)
+      .map((s) => s.uid)
+  );
+
+  const picMap = new Map<string, PicOptionInfo>();
+  for (const wh of store.warehouses) {
+    for (const rawPic of wh.pics || []) {
+      const clean = rawPic.trim();
+      if (!clean) continue;
+      const slug = makeSlug(clean);
+      const uid = `staff_${slug}`;
+      const existing = picMap.get(slug);
+      if (existing) {
+        if (!existing.warehouseIds.includes(wh.id)) {
+          existing.warehouseIds.push(wh.id);
+          existing.warehouseNames.push(wh.name);
+        }
+      } else {
+        picMap.set(slug, {
+          name: clean,
+          warehouseIds: [wh.id],
+          warehouseNames: [wh.name],
+          isOnline: onlineUids.has(uid),
+          uid,
+        });
+      }
+    }
+  }
+
+  return {
+    pics: Array.from(picMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'id')),
+    hasWarehouses: store.warehouses.length > 0,
+  };
+}
+
+export async function loginWithRoleAndPic(
+  role: UserRole,
+  picName: string,
+  currentRequestToken?: string
+): Promise<UserProfile> {
+  const cleanName = picName.trim().slice(0, 80);
+  const slug = makeSlug(cleanName);
+  const uid = `${role}_${slug}`;
+  const syntheticEmail = `${role}.${slug}@palletgrid.local`;
+  const now = new Date().toISOString();
+  const cutoffIso = new Date(Date.now() - ACTIVE_STAFF_WINDOW_MS).toISOString();
+  const currentTokenHash = currentRequestToken ? hashToken(currentRequestToken) : '';
+
+  if (role === 'staff') {
+    const { pics } = await listPicOptions();
+    const registered = pics.find((p) => makeSlug(p.name) === slug);
+    if (!registered) {
+      throw new Error('STAFF_PIC_NOT_REGISTERED');
+    }
+  }
+
+  if (hasDatabaseUrl()) {
+    await ensurePostgresSchema();
+    const pool = getPool();
+
+    if (role === 'staff') {
+      const activeRes = await pool.query<{ token_hash: string }>(
+        `SELECT token_hash FROM wms_sessions
+         WHERE uid = $1 AND expires_at > $2 AND last_active_at > $3`,
+        [uid, now, cutoffIso]
+      );
+      const hasOtherSession = activeRes.rows.some((r) => r.token_hash !== currentTokenHash);
+      if (hasOtherSession) {
+        throw new Error('STAFF_ALREADY_LOGGED_IN');
+      }
+    }
+
     const existing = await pool.query<{
       uid: string;
       display_name: string;
+      role: string;
       created_at: Date;
-    }>('SELECT uid, display_name, created_at FROM wms_users WHERE email = $1 LIMIT 1', [
-      syntheticEmail,
-    ]);
+    }>('SELECT uid, display_name, role, created_at FROM wms_users WHERE uid = $1 LIMIT 1', [uid]);
+
     if (existing.rows[0]) {
-      const row = existing.rows[0];
-      await pool.query('UPDATE wms_users SET display_name = $2 WHERE uid = $1', [
-        row.uid,
+      await pool.query('UPDATE wms_users SET display_name = $2, role = $3 WHERE uid = $1', [
+        uid,
         cleanName,
+        role,
       ]);
       return {
-        uid: row.uid,
+        uid,
         displayName: cleanName,
-        role: 'pic',
-        createdAt: row.created_at.toISOString(),
+        role,
+        createdAt: existing.rows[0].created_at.toISOString(),
       };
     }
 
-    const uid = `pic_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`;
     await pool.query(
       `INSERT INTO wms_users (uid, display_name, email, password_hash, role, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [uid, cleanName, syntheticEmail, 'pic-only', 'pic', now]
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (email) DO UPDATE SET display_name = EXCLUDED.display_name, role = EXCLUDED.role`,
+      [uid, cleanName, syntheticEmail, 'pic-only', role, now]
     );
     return {
       uid,
       displayName: cleanName,
-      role: 'pic',
+      role,
       createdAt: now,
     };
   }
 
   const store = readLocalStore();
-  const existing = store.users.find(
-    (u) => u.displayName.trim().toLowerCase() === cleanName.toLowerCase()
-  );
+  if (role === 'staff') {
+    const cutoffMs = Date.now() - ACTIVE_STAFF_WINDOW_MS;
+    const nowMs = Date.now();
+    const hasOtherSession = store.sessions.some(
+      (s) =>
+        s.uid === uid &&
+        s.tokenHash !== currentTokenHash &&
+        new Date(s.expiresAt).getTime() > nowMs &&
+        new Date(s.lastActiveAt).getTime() > cutoffMs
+    );
+    if (hasOtherSession) {
+      throw new Error('STAFF_ALREADY_LOGGED_IN');
+    }
+  }
+
+  const existing = store.users.find((u) => u.uid === uid);
   if (existing) {
     existing.displayName = cleanName;
+    existing.role = role;
     writeLocalStore(store);
     return existing;
   }
 
   const created: UserProfile = {
-    uid: `pic_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+    uid,
     displayName: cleanName,
-    role: 'pic',
+    role,
     createdAt: now,
   };
   store.users.push(created);
@@ -283,13 +501,14 @@ export async function createSessionToken(uid: string): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(token);
   const now = new Date();
+  const nowIso = now.toISOString();
   const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
   if (hasDatabaseUrl()) {
     await ensurePostgresSchema();
     await getPool().query(
-      'INSERT INTO wms_sessions (token_hash, uid, expires_at, created_at) VALUES ($1, $2, $3, $4)',
-      [tokenHash, uid, expiresAt, now.toISOString()]
+      'INSERT INTO wms_sessions (token_hash, uid, expires_at, last_active_at, created_at) VALUES ($1, $2, $3, $4, $5)',
+      [tokenHash, uid, expiresAt, nowIso, nowIso]
     );
     return token;
   }
@@ -301,7 +520,8 @@ export async function createSessionToken(uid: string): Promise<string> {
     tokenHash,
     uid,
     expiresAt,
-    createdAt: now.toISOString(),
+    lastActiveAt: nowIso,
+    createdAt: nowIso,
   });
   writeLocalStore(store);
   return token;
@@ -314,12 +534,15 @@ export async function verifySessionToken(token: string): Promise<UserProfile | n
 
   if (hasDatabaseUrl()) {
     await ensurePostgresSchema();
-    const res = await getPool().query<{
+    const pool = getPool();
+    const res = await pool.query<{
       uid: string;
       display_name: string;
+      role: string;
       created_at: Date;
+      last_active_at: Date;
     }>(
-      `SELECT u.uid, u.display_name, u.created_at
+      `SELECT u.uid, u.display_name, u.role, u.created_at, s.last_active_at
        FROM wms_sessions s
        JOIN wms_users u ON u.uid = s.uid
        WHERE s.token_hash = $1 AND s.expires_at > $2
@@ -328,10 +551,16 @@ export async function verifySessionToken(token: string): Promise<UserProfile | n
     );
     const row = res.rows[0];
     if (!row) return null;
+    if (Date.now() - row.last_active_at.getTime() > 15000) {
+      await pool.query('UPDATE wms_sessions SET last_active_at = $2 WHERE token_hash = $1', [
+        tokenHash,
+        nowIso,
+      ]);
+    }
     return {
       uid: row.uid,
       displayName: row.display_name,
-      role: 'pic',
+      role: normalizeRole(row.role),
       createdAt: row.created_at.toISOString(),
     };
   }
@@ -343,7 +572,14 @@ export async function verifySessionToken(token: string): Promise<UserProfile | n
   if (!session) return null;
   const user = store.users.find((u) => u.uid === session.uid);
   if (!user) return null;
-  return user;
+  if (Date.now() - new Date(session.lastActiveAt || 0).getTime() > 15000) {
+    session.lastActiveAt = nowIso;
+    writeLocalStore(store);
+  }
+  return {
+    ...user,
+    role: normalizeRole(user.role),
+  };
 }
 
 export async function revokeSessionToken(token: string): Promise<void> {
@@ -359,6 +595,20 @@ export async function revokeSessionToken(token: string): Promise<void> {
   const store = readLocalStore();
   store.sessions = store.sessions.filter((s) => s.tokenHash !== tokenHash);
   writeLocalStore(store);
+}
+
+export async function revokeSessionsByUid(uid: string): Promise<number> {
+  if (hasDatabaseUrl()) {
+    await ensurePostgresSchema();
+    const res = await getPool().query('DELETE FROM wms_sessions WHERE uid = $1', [uid]);
+    return res.rowCount || 0;
+  }
+
+  const store = readLocalStore();
+  const prev = store.sessions.length;
+  store.sessions = store.sessions.filter((s) => s.uid !== uid);
+  writeLocalStore(store);
+  return prev - store.sessions.length;
 }
 
 export async function listWmsState(): Promise<{
@@ -380,6 +630,7 @@ export async function listWmsState(): Promise<{
         location: string;
         zones: string;
         bays_per_zone: number;
+        custom_zones_json: string;
         pics_json: string;
         is_shared: boolean;
         owner_id: string;
@@ -401,13 +652,18 @@ export async function listWmsState(): Promise<{
         id: string;
         warehouse_id: string;
         pallet_no: string;
+        zone_id: string;
         zone: string;
         bay: number;
         created_at: Date;
-      }>('SELECT * FROM wms_master_pallets ORDER BY pallet_no ASC LIMIT 1000'),
+      }>('SELECT * FROM wms_master_pallets ORDER BY pallet_no ASC LIMIT 2000'),
       pool.query<{
         id: string;
         warehouse_id: string;
+        zone_id: string;
+        zone_name: string;
+        zone_type: string;
+        entry_mode: string;
         pallet_no: string;
         zone: string;
         bay: number;
@@ -422,11 +678,15 @@ export async function listWmsState(): Promise<{
         operator_name: string;
         created_at: Date;
         updated_at: Date;
-      }>('SELECT * FROM wms_pallets ORDER BY pallet_no ASC LIMIT 1000'),
+      }>('SELECT * FROM wms_pallets ORDER BY updated_at DESC LIMIT 2000'),
       pool.query<{
         id: string;
         warehouse_id: string;
         warehouse_name: string;
+        zone_id: string;
+        zone_name: string;
+        zone_type: string;
+        entry_mode: string;
         so_date: string;
         pallet_no: string;
         item_name: string;
@@ -438,7 +698,7 @@ export async function listWmsState(): Promise<{
         operator_uid: string;
         operator_name: string;
         created_at: Date;
-      }>('SELECT * FROM wms_so_records ORDER BY so_date DESC, created_at DESC LIMIT 1000'),
+      }>('SELECT * FROM wms_so_records ORDER BY so_date DESC, created_at DESC LIMIT 2000'),
     ]);
 
     return {
@@ -449,6 +709,7 @@ export async function listWmsState(): Promise<{
         location: r.location,
         zones: r.zones,
         baysPerZone: r.bays_per_zone,
+        customZones: parseCustomZonesJson(r.custom_zones_json),
         pics: parsePicsJson(r.pics_json),
         isShared: r.is_shared,
         ownerId: r.owner_id,
@@ -470,6 +731,7 @@ export async function listWmsState(): Promise<{
         id: r.id,
         warehouseId: r.warehouse_id,
         palletNo: r.pallet_no,
+        zoneId: r.zone_id || '',
         zone: r.zone,
         bay: r.bay,
         createdAt: r.created_at.toISOString(),
@@ -477,6 +739,10 @@ export async function listWmsState(): Promise<{
       pallets: palRes.rows.map((r) => ({
         id: r.id,
         warehouseId: r.warehouse_id,
+        zoneId: r.zone_id || '',
+        zoneName: r.zone_name || r.zone || 'Area Umum',
+        zoneType: normalizeZoneType(r.zone_type),
+        entryMode: r.entry_mode === 'direct_item' ? 'direct_item' : 'pallet',
         palletNo: r.pallet_no,
         zone: r.zone,
         bay: r.bay,
@@ -496,6 +762,10 @@ export async function listWmsState(): Promise<{
         id: r.id,
         warehouseId: r.warehouse_id,
         warehouseName: r.warehouse_name,
+        zoneId: r.zone_id || '',
+        zoneName: r.zone_name || 'Area Umum',
+        zoneType: normalizeZoneType(r.zone_type),
+        entryMode: r.entry_mode === 'direct_item' ? 'direct_item' : 'pallet',
         soDate: r.so_date,
         palletNo: r.pallet_no,
         itemName: r.item_name,
@@ -513,16 +783,38 @@ export async function listWmsState(): Promise<{
 
   const store = readLocalStore();
   return {
-    warehouses: [...store.warehouses].sort((a, b) => a.code.localeCompare(b.code)),
+    warehouses: [...store.warehouses]
+      .map((w) => ({
+        ...w,
+        customZones: Array.isArray(w.customZones) ? w.customZones : [],
+        pics: Array.isArray(w.pics) ? w.pics : [],
+      }))
+      .sort((a, b) => a.code.localeCompare(b.code)),
     masterItems: [...store.masterItems].sort((a, b) => a.name.localeCompare(b.name)),
     masterUnits: [...store.masterUnits].sort((a, b) => a.name.localeCompare(b.name)),
     masterPallets: [...store.masterPallets].sort((a, b) => a.palletNo.localeCompare(b.palletNo)),
-    pallets: [...store.pallets].sort((a, b) => a.palletNo.localeCompare(b.palletNo)),
-    soRecords: [...store.soRecords].sort((a, b) => {
-      const d = b.soDate.localeCompare(a.soDate);
-      if (d !== 0) return d;
-      return (b.createdAt || '').localeCompare(a.createdAt || '');
-    }),
+    pallets: [...store.pallets]
+      .map((p) => ({
+        ...p,
+        zoneId: p.zoneId || '',
+        zoneName: p.zoneName || p.zone || 'Area Umum',
+        zoneType: normalizeZoneType(p.zoneType),
+        entryMode: p.entryMode === 'direct_item' ? ('direct_item' as const) : ('pallet' as const),
+      }))
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
+    soRecords: [...store.soRecords]
+      .map((r) => ({
+        ...r,
+        zoneId: r.zoneId || '',
+        zoneName: r.zoneName || 'Area Umum',
+        zoneType: normalizeZoneType(r.zoneType),
+        entryMode: r.entryMode === 'direct_item' ? ('direct_item' as const) : ('pallet' as const),
+      }))
+      .sort((a, b) => {
+        const d = b.soDate.localeCompare(a.soDate);
+        if (d !== 0) return d;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      }),
   };
 }
 
@@ -535,8 +827,8 @@ export async function insertWarehouse(
   if (hasDatabaseUrl()) {
     await ensurePostgresSchema();
     await getPool().query(
-      `INSERT INTO wms_warehouses (id, code, name, location, zones, bays_per_zone, pics_json, is_shared, owner_id, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      `INSERT INTO wms_warehouses (id, code, name, location, zones, bays_per_zone, custom_zones_json, pics_json, is_shared, owner_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [
         full.id,
         full.code,
@@ -544,6 +836,7 @@ export async function insertWarehouse(
         full.location,
         full.zones,
         full.baysPerZone,
+        JSON.stringify(full.customZones),
         JSON.stringify(full.pics),
         full.isShared,
         full.ownerId,
@@ -567,6 +860,7 @@ export async function updateWarehousePicsOrDetails(
     location?: string;
     zones?: string;
     baysPerZone?: number;
+    customZones?: WarehouseZone[];
     pics?: string[];
   }
 ): Promise<Warehouse | null> {
@@ -579,6 +873,7 @@ export async function updateWarehousePicsOrDetails(
     location: updates.location ?? existing.location,
     zones: updates.zones ?? existing.zones,
     baysPerZone: updates.baysPerZone ?? existing.baysPerZone,
+    customZones: updates.customZones ?? existing.customZones,
     pics: updates.pics ?? existing.pics,
     updatedAt: new Date().toISOString(),
   };
@@ -587,7 +882,7 @@ export async function updateWarehousePicsOrDetails(
     await ensurePostgresSchema();
     await getPool().query(
       `UPDATE wms_warehouses
-       SET name = $2, location = $3, zones = $4, bays_per_zone = $5, pics_json = $6, updated_at = $7
+       SET name = $2, location = $3, zones = $4, bays_per_zone = $5, custom_zones_json = $6, pics_json = $7, updated_at = $8
        WHERE id = $1`,
       [
         warehouseId,
@@ -595,6 +890,7 @@ export async function updateWarehousePicsOrDetails(
         updated.location,
         updated.zones,
         updated.baysPerZone,
+        JSON.stringify(updated.customZones),
         JSON.stringify(updated.pics),
         updated.updatedAt,
       ]
@@ -638,6 +934,7 @@ export async function getWarehouseById(warehouseId: string): Promise<Warehouse |
       location: string;
       zones: string;
       bays_per_zone: number;
+      custom_zones_json: string;
       pics_json: string;
       is_shared: boolean;
       owner_id: string;
@@ -653,6 +950,7 @@ export async function getWarehouseById(warehouseId: string): Promise<Warehouse |
       location: r.location,
       zones: r.zones,
       baysPerZone: r.bays_per_zone,
+      customZones: parseCustomZonesJson(r.custom_zones_json),
       pics: parsePicsJson(r.pics_json),
       isShared: r.is_shared,
       ownerId: r.owner_id,
@@ -662,7 +960,13 @@ export async function getWarehouseById(warehouseId: string): Promise<Warehouse |
   }
 
   const store = readLocalStore();
-  return store.warehouses.find((w) => w.id === warehouseId) || null;
+  const found = store.warehouses.find((w) => w.id === warehouseId);
+  if (!found) return null;
+  return {
+    ...found,
+    customZones: Array.isArray(found.customZones) ? found.customZones : [],
+    pics: Array.isArray(found.pics) ? found.pics : [],
+  };
 }
 
 export async function insertMasterItem(name: string, defaultUnit: string): Promise<MasterItem> {
@@ -672,6 +976,11 @@ export async function insertMasterItem(name: string, defaultUnit: string): Promi
 
   if (hasDatabaseUrl()) {
     await ensurePostgresSchema();
+    const existing = await getPool().query(
+      'SELECT id FROM wms_master_items WHERE LOWER(name) = LOWER($1) LIMIT 1',
+      [name]
+    );
+    if (existing.rows[0]) throw new Error('DUPLICATE_ITEM');
     await getPool().query(
       'INSERT INTO wms_master_items (id, name, default_unit, created_at) VALUES ($1, $2, $3, $4)',
       [id, name, defaultUnit, now]
@@ -709,6 +1018,11 @@ export async function insertMasterUnit(name: string): Promise<MasterUnit> {
 
   if (hasDatabaseUrl()) {
     await ensurePostgresSchema();
+    const existing = await getPool().query(
+      'SELECT id FROM wms_master_units WHERE LOWER(name) = LOWER($1) LIMIT 1',
+      [name]
+    );
+    if (existing.rows[0]) throw new Error('DUPLICATE_UNIT');
     await getPool().query('INSERT INTO wms_master_units (id, name, created_at) VALUES ($1, $2, $3)', [
       id,
       name,
@@ -751,10 +1065,10 @@ export async function insertMasterPallets(
     const pool = getPool();
     for (const entry of entries) {
       await pool.query(
-        `INSERT INTO wms_master_pallets (id, warehouse_id, pallet_no, zone, bay, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (id) DO UPDATE SET zone = EXCLUDED.zone, bay = EXCLUDED.bay`,
-        [entry.id, entry.warehouseId, entry.palletNo, entry.zone, entry.bay, now]
+        `INSERT INTO wms_master_pallets (id, warehouse_id, pallet_no, zone_id, zone, bay, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (id) DO UPDATE SET zone_id = EXCLUDED.zone_id, zone = EXCLUDED.zone, bay = EXCLUDED.bay`,
+        [entry.id, entry.warehouseId, entry.palletNo, entry.zoneId || '', entry.zone, entry.bay, now]
       );
       created.push({ ...entry, createdAt: now });
     }
@@ -804,10 +1118,15 @@ export async function upsertPalletAndAddSoRecord(
       await client.query('BEGIN');
       await client.query(
         `INSERT INTO wms_pallets (
-          id, warehouse_id, pallet_no, zone, bay, item_name, unit, quantity,
+          id, warehouse_id, zone_id, zone_name, zone_type, entry_mode,
+          pallet_no, zone, bay, item_name, unit, quantity,
           exp_date, last_so_date, status, is_shared, operator_uid, operator_name, created_at, updated_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
         ON CONFLICT (id) DO UPDATE SET
+          zone_id = EXCLUDED.zone_id,
+          zone_name = EXCLUDED.zone_name,
+          zone_type = EXCLUDED.zone_type,
+          entry_mode = EXCLUDED.entry_mode,
           zone = EXCLUDED.zone,
           bay = EXCLUDED.bay,
           item_name = EXCLUDED.item_name,
@@ -823,6 +1142,10 @@ export async function upsertPalletAndAddSoRecord(
         [
           pallet.id,
           pallet.warehouseId,
+          pallet.zoneId,
+          pallet.zoneName,
+          pallet.zoneType,
+          pallet.entryMode,
           pallet.palletNo,
           pallet.zone,
           pallet.bay,
@@ -842,13 +1165,18 @@ export async function upsertPalletAndAddSoRecord(
 
       await client.query(
         `INSERT INTO wms_so_records (
-          id, warehouse_id, warehouse_name, so_date, pallet_no, item_name, unit,
+          id, warehouse_id, warehouse_name, zone_id, zone_name, zone_type, entry_mode,
+          so_date, pallet_no, item_name, unit,
           quantity, exp_date, notes, is_shared, operator_uid, operator_name, created_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
         [
           recordId,
           record.warehouseId,
           record.warehouseName,
+          record.zoneId,
+          record.zoneName,
+          record.zoneType,
+          record.entryMode,
           record.soDate,
           record.palletNo,
           record.itemName,

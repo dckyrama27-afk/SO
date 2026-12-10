@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Calendar, Download, Search, Trash2, Warehouse as WarehouseIcon } from 'lucide-react';
 import {
+  ZONE_TYPE_META,
   evaluateExpiry,
   formatTimestampId,
   getMonthStartLocalDate,
@@ -44,7 +45,7 @@ export function SoHistoryDashboard({
       if (startDate && rec.soDate < startDate) return false;
       if (endDate && rec.soDate > endDate) return false;
       if (q) {
-        const hay = `${rec.palletNo} ${rec.itemName} ${rec.warehouseName} ${rec.operatorName} ${rec.notes}`.toLowerCase();
+        const hay = `${rec.palletNo} ${rec.zoneName} ${rec.itemName} ${rec.warehouseName} ${rec.operatorName} ${rec.notes}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -53,13 +54,13 @@ export function SoHistoryDashboard({
 
   const metrics = useMemo(() => {
     const uniquePallets = new Set<string>();
-    const activeWarehouses = new Set<string>();
     let totalQty = 0;
     let expWarningCount = 0;
 
     for (const r of filteredRecords) {
-      uniquePallets.add(`${r.warehouseId}__${r.palletNo}`);
-      activeWarehouses.add(r.warehouseId);
+      if (r.palletNo) {
+        uniquePallets.add(`${r.warehouseId}__${r.palletNo}`);
+      }
       totalQty += Number(r.quantity || 0);
       const exp = evaluateExpiry(r.expDate);
       if (exp.status === 'soon' || exp.status === 'expired') {
@@ -72,7 +73,6 @@ export function SoHistoryDashboard({
       uniquePallets: uniquePallets.size,
       totalQty,
       expWarningCount,
-      warehouseCount: activeWarehouses.size,
     };
   }, [filteredRecords]);
 
@@ -82,19 +82,23 @@ export function SoHistoryDashboard({
       'Tanggal SO',
       'Waktu',
       'Gudang',
+      'Zona',
+      'Tipe Zona',
       'No. Pallet',
       'Nama Item',
       'Qty',
       'Satuan',
       'Expired',
       'Catatan',
-      'Petugas',
+      'PIC',
     ];
     const rows = filteredRecords.map((r) => [
       r.soDate,
       formatTimestampId(r.createdAt),
       r.warehouseName,
-      r.palletNo,
+      r.zoneName || '-',
+      ZONE_TYPE_META[r.zoneType]?.label || r.zoneType,
+      r.entryMode === 'direct_item' ? 'Langsung' : r.palletNo,
       r.itemName,
       r.quantity,
       r.unit,
@@ -178,7 +182,7 @@ export function SoHistoryDashboard({
 
           <div className="lg:col-span-3">
             <label htmlFor="hist-search" className="block text-xs font-medium text-slate-600 mb-1.5">
-              Cari Pallet / Item / Petugas
+              Cari Zona / Pallet / Item / PIC
             </label>
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -270,13 +274,16 @@ export function SoHistoryDashboard({
                   <th className="py-2.5 px-4 whitespace-nowrap">Tanggal</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Waktu</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Gudang</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Zona</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">No. Pallet</th>
                   <th className="py-2.5 px-4">Nama Item</th>
                   <th className="py-2.5 px-4 text-right whitespace-nowrap">Qty</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Satuan</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Expired</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Petugas</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Aksi</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">PIC</th>
+                  {(user.role === 'spv' || user.role === 'leader') && (
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Aksi</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
@@ -293,8 +300,11 @@ export function SoHistoryDashboard({
                       <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
                         {rec.warehouseName}
                       </td>
+                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                        {rec.zoneName} ({ZONE_TYPE_META[rec.zoneType]?.label || rec.zoneType})
+                      </td>
                       <td className="py-2.5 px-4 font-mono font-semibold text-xs text-slate-900 whitespace-nowrap">
-                        {rec.palletNo}
+                        {rec.entryMode === 'direct_item' ? 'Langsung' : rec.palletNo}
                       </td>
                       <td className="py-2.5 px-4 text-slate-900 min-w-[200px]">
                         <div className="font-medium">{rec.itemName}</div>
@@ -324,16 +334,18 @@ export function SoHistoryDashboard({
                       <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap">
                         {rec.operatorName}
                       </td>
-                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
-                          title="Hapus baris riwayat"
-                          className="p-1 text-slate-400 hover:text-red-700 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
+                      {(user.role === 'spv' || user.role === 'leader') && (
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
+                            title="Hapus baris riwayat"
+                            className="p-1 text-slate-400 hover:text-red-700 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

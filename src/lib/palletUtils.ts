@@ -1,3 +1,56 @@
+import type { WarehouseZone, ZoneType } from '../types/wms.ts';
+
+export const ZONE_TYPE_META: Record<
+  ZoneType,
+  {
+    label: string;
+    mode: 'pallet' | 'direct_item';
+    storageLabel: string;
+    defaultPrefix: string;
+  }
+> = {
+  racking: {
+    label: 'Racking',
+    mode: 'pallet',
+    storageLabel: 'Pallet → Item (Tak Terbatas)',
+    defaultPrefix: 'RCK',
+  },
+  kontainer: {
+    label: 'Kontainer',
+    mode: 'pallet',
+    storageLabel: 'Pallet → Item (Tak Terbatas)',
+    defaultPrefix: 'KNT',
+  },
+  freezer: {
+    label: 'Freezer',
+    mode: 'direct_item',
+    storageLabel: 'Langsung Item',
+    defaultPrefix: 'FRZ',
+  },
+  chiller: {
+    label: 'Chiller',
+    mode: 'direct_item',
+    storageLabel: 'Langsung Item',
+    defaultPrefix: 'CHL',
+  },
+  cold_storage: {
+    label: 'Cold Storage',
+    mode: 'pallet',
+    storageLabel: 'Pallet → Item (Tak Terbatas)',
+    defaultPrefix: 'CST',
+  },
+};
+
+export function isPalletZoneType(type: ZoneType): boolean {
+  return ZONE_TYPE_META[type].mode === 'pallet';
+}
+
+export function getRoleLabel(role: 'spv' | 'leader' | 'staff'): string {
+  if (role === 'spv') return 'SPV';
+  if (role === 'leader') return 'Leader';
+  return 'Staff';
+}
+
 export function getTodayLocalDate(): string {
   const now = new Date();
   const year = now.getFullYear();
@@ -23,6 +76,21 @@ export function makePalletDocId(warehouseId: string, palletNo: string): string {
   return `${safeWh}__${safePallet}`.slice(0, 128);
 }
 
+export function makeDirectItemDocId(
+  warehouseId: string,
+  zoneId: string,
+  itemName: string,
+  unit: string
+): string {
+  const safeWh = warehouseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28);
+  const safeZone = zoneId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 28);
+  const rawSlug = `${itemName.trim().toLowerCase()}_${unit.trim().toLowerCase()}`
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return `dir_${safeWh}__${safeZone}__${rawSlug || 'item'}`.slice(0, 128);
+}
+
 export function parseZonesList(zonesStr: string): string[] {
   return zonesStr
     .split(',')
@@ -38,7 +106,6 @@ export function parsePalletCoordinate(
   const normalized = palletNo.trim().toUpperCase();
   const zones = parseZonesList(zonesStr);
 
-  // Match patterns like PLT-A01, A01, A-01, RACK-B-06, WH1-C04
   const match = normalized.match(/(?:^|[-_])([A-Z])[-_]?(\d{1,2})(?:$|[-_])/);
   if (match) {
     const candidateZone = match[1];
@@ -51,9 +118,25 @@ export function parsePalletCoordinate(
   return { zone: 'Overflow', bay: 0 };
 }
 
+export function matchZoneForPalletCode(
+  palletNo: string,
+  customZones: WarehouseZone[]
+): WarehouseZone | null {
+  const clean = palletNo.trim().toUpperCase();
+  for (const z of customZones) {
+    if (!isPalletZoneType(z.type)) continue;
+    const code = z.code.trim().toUpperCase();
+    if (code && (clean.startsWith(`${code}-`) || clean.startsWith(`${code}_`))) {
+      return z;
+    }
+  }
+  return null;
+}
+
 export function formatSlotCode(zone: string, bay: number): string {
-  if (zone === 'Overflow' || bay <= 0) return 'Overflow';
-  return `${zone}${String(bay).padStart(2, '0')}`;
+  if (!zone || zone === 'Overflow') return 'Area Umum';
+  if (bay <= 0) return zone;
+  return `${zone} · ${String(bay).padStart(2, '0')}`;
 }
 
 export interface ExpiryEvaluation {

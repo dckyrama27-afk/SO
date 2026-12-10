@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  Layers,
   Package,
   Plus,
   RotateCcw,
@@ -8,11 +9,13 @@ import {
   ScanBarcode,
   Trash2,
   UserPlus,
+  UserX,
   Warehouse as WarehouseIcon,
   X,
 } from 'lucide-react';
-import { parseZonesList } from '../lib/palletUtils';
+import { ZONE_TYPE_META, isPalletZoneType } from '../lib/palletUtils';
 import {
+  addWarehouseZone,
   createMasterItem,
   createMasterPallets,
   createMasterUnit,
@@ -21,6 +24,9 @@ import {
   deleteMasterPallet,
   deleteMasterUnit,
   deleteWarehouse,
+  deleteWarehouseZone,
+  fetchPicOptions,
+  releaseStaffSession,
   resetWmsData,
   updateWarehouse,
 } from '../services/wmsService';
@@ -30,7 +36,10 @@ import {
   type MasterPallet,
   type MasterUnit,
   type PalletSku,
+  type PicOptionInfo,
   type Warehouse,
+  type WarehouseZone,
+  type ZoneType,
 } from '../types/wms';
 
 interface MasterDataManagerProps {
@@ -47,6 +56,8 @@ interface MasterDataManagerProps {
 
 type MasterTab = 'warehouses' | 'pallets' | 'items' | 'units';
 
+const ALL_ZONE_TYPES: ZoneType[] = ['racking', 'kontainer', 'freezer', 'chiller', 'cold_storage'];
+
 export function MasterDataManager({
   warehouses,
   masterItems,
@@ -62,18 +73,31 @@ export function MasterDataManager({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Warehouse + PIC state
+  // Active Staff PIC session monitor (SPV control)
+  const [picSessions, setPicSessions] = useState<PicOptionInfo[]>([]);
+
+  // Warehouse + PIC + Custom Zones state
   const [whCode, setWhCode] = useState('');
   const [whName, setWhName] = useState('');
   const [whLocation, setWhLocation] = useState('');
-  const [whZones, setWhZones] = useState('A,B,C,D');
-  const [whBays, setWhBays] = useState('8');
   const [whPicsInput, setWhPicsInput] = useState('');
+  const [draftZones, setDraftZones] = useState<WarehouseZone[]>([]);
+  const [draftZoneName, setDraftZoneName] = useState('');
+  const [draftZoneType, setDraftZoneType] = useState<ZoneType>('racking');
+  const [draftZoneTemp, setDraftZoneTemp] = useState('');
+
   const [addingPicWhId, setAddingPicWhId] = useState<string | null>(null);
   const [newPicName, setNewPicName] = useState('');
 
+  const [addingZoneWhId, setAddingZoneWhId] = useState<string | null>(null);
+  const [newZoneName, setNewZoneName] = useState('');
+  const [newZoneType, setNewZoneType] = useState<ZoneType>('racking');
+  const [newZoneCode, setNewZoneCode] = useState('');
+  const [newZoneTemp, setNewZoneTemp] = useState('');
+
   // Master Pallet per Warehouse state
   const [palletWhId, setPalletWhId] = useState<string>(selectedWarehouseId || '');
+  const [palletZoneId, setPalletZoneId] = useState<string>('');
   const [palletInput, setPalletInput] = useState('');
   const [rangePrefix, setRangePrefix] = useState('PLT-A');
   const [rangeStart, setRangeStart] = useState('1');
@@ -90,11 +114,34 @@ export function MasterDataManager({
   const [confirmReset, setConfirmReset] = useState<'transactions' | 'all' | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
+  const loadPicSessions = useCallback(async () => {
+    try {
+      const res = await fetchPicOptions();
+      setPicSessions(res.pics);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPicSessions();
+  }, [loadPicSessions, warehouses]);
+
   const effectivePalletWhId = useMemo(() => {
     if (warehouses.some((w) => w.id === palletWhId)) return palletWhId;
     if (warehouses.some((w) => w.id === selectedWarehouseId)) return selectedWarehouseId;
     return warehouses[0]?.id || '';
   }, [warehouses, palletWhId, selectedWarehouseId]);
+
+  const activePalletWarehouse = useMemo(
+    () => warehouses.find((w) => w.id === effectivePalletWhId) || null,
+    [warehouses, effectivePalletWhId]
+  );
+
+  const palletCompatibleZones = useMemo(() => {
+    if (!activePalletWarehouse) return [];
+    return (activePalletWarehouse.customZones || []).filter((z) => isPalletZoneType(z.type));
+  }, [activePalletWarehouse]);
 
   const filteredMasterPallets = useMemo(() => {
     return masterPallets.filter((mp) => mp.warehouseId === effectivePalletWhId);
@@ -103,6 +150,28 @@ export function MasterDataManager({
   const clearAlerts = () => {
     setErrorMsg(null);
     setSuccessMsg(null);
+  };
+
+  const handleAddDraftZone = () => {
+    const clean = draftZoneName.trim();
+    if (!clean) {
+      setErrorMsg('Isi nama zona terlebih dahulu.');
+      return;
+    }
+    const meta = ZONE_TYPE_META[draftZoneType];
+    setDraftZones((prev) => [
+      ...prev,
+      {
+        id: `draft_${Date.now().toString(36)}_${prev.length + 1}`,
+        name: clean,
+        type: draftZoneType,
+        code: `${meta.defaultPrefix}-${prev.length + 1}`,
+        ...(draftZoneTemp.trim() ? { temperature: draftZoneTemp.trim() } : {}),
+      },
+    ]);
+    setDraftZoneName('');
+    setDraftZoneTemp('');
+    clearAlerts();
   };
 
   const handleCreateWarehouse = async (e: React.FormEvent) => {
@@ -118,17 +187,18 @@ export function MasterDataManager({
         code: whCode,
         name: whName,
         location: whLocation,
-        zones: whZones,
-        baysPerZone: Number(whBays),
+        customZones: draftZones,
         pics,
       });
       await onDataMutated();
+      await loadPicSessions();
       onSelectWarehouse(created.id);
       setPalletWhId(created.id);
       setWhCode('');
       setWhName('');
       setWhLocation('');
       setWhPicsInput('');
+      setDraftZones([]);
       setSuccessMsg(`Gudang "${created.name}" berhasil disimpan.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan gudang.');
@@ -149,6 +219,7 @@ export function MasterDataManager({
       const updatedPics = Array.from(new Set([...(wh.pics || []), clean]));
       await updateWarehouse(wh.id, { pics: updatedPics });
       await onDataMutated();
+      await loadPicSessions();
       setNewPicName('');
       setAddingPicWhId(null);
       setSuccessMsg(`PIC "${clean}" ditambahkan ke ${wh.name}.`);
@@ -166,8 +237,64 @@ export function MasterDataManager({
       const updatedPics = (wh.pics || []).filter((p) => p !== picToRemove);
       await updateWarehouse(wh.id, { pics: updatedPics });
       await onDataMutated();
+      await loadPicSessions();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus PIC.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleAddZoneToWarehouse = async (warehouseId: string) => {
+    const clean = newZoneName.trim();
+    if (!clean) {
+      setErrorMsg('Nama zona wajib diisi.');
+      return;
+    }
+    clearAlerts();
+    setIsBusy(true);
+    try {
+      await addWarehouseZone(warehouseId, {
+        name: clean,
+        type: newZoneType,
+        code: newZoneCode.trim(),
+        temperature: newZoneTemp.trim(),
+      });
+      await onDataMutated();
+      setNewZoneName('');
+      setNewZoneCode('');
+      setNewZoneTemp('');
+      setAddingZoneWhId(null);
+      setSuccessMsg(`Zona "${clean}" (${ZONE_TYPE_META[newZoneType].label}) berhasil ditambahkan.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menambahkan zona.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleDeleteZoneFromWarehouse = async (warehouseId: string, zoneId: string) => {
+    clearAlerts();
+    setIsBusy(true);
+    try {
+      await deleteWarehouseZone(warehouseId, zoneId);
+      await onDataMutated();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus zona.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleReleaseStaff = async (uid: string, name: string) => {
+    clearAlerts();
+    setIsBusy(true);
+    try {
+      await releaseStaffSession(uid);
+      await loadPicSessions();
+      setSuccessMsg(`Sesi login PIC "${name}" telah dilepas.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal melepas sesi PIC.');
     } finally {
       setIsBusy(false);
     }
@@ -179,6 +306,7 @@ export function MasterDataManager({
     try {
       await deleteWarehouse(id);
       await onDataMutated();
+      await loadPicSessions();
       setSuccessMsg('Gudang berhasil dihapus.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus gudang.');
@@ -198,6 +326,7 @@ export function MasterDataManager({
     try {
       await createMasterPallets({
         warehouseId: effectivePalletWhId,
+        zoneId: palletZoneId || undefined,
         palletNo: palletInput,
       });
       await onDataMutated();
@@ -231,6 +360,7 @@ export function MasterDataManager({
     try {
       await createMasterPallets({
         warehouseId: effectivePalletWhId,
+        zoneId: palletZoneId || undefined,
         palletNos: list,
       });
       await onDataMutated();
@@ -281,6 +411,7 @@ export function MasterDataManager({
     try {
       await resetWmsData(scope);
       await onDataMutated();
+      await loadPicSessions();
       setConfirmReset(null);
       setSuccessMsg(
         scope === 'all'
@@ -294,6 +425,8 @@ export function MasterDataManager({
     }
   };
 
+  const onlineStaffPics = picSessions.filter((p) => p.isOnline);
+
   return (
     <div className="space-y-6">
       {/* Sub-navigation tabs */}
@@ -301,7 +434,7 @@ export function MasterDataManager({
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
           {(
             [
-              { id: 'warehouses', label: `Gudang & PIC (${warehouses.length})`, icon: WarehouseIcon },
+              { id: 'warehouses', label: `Gudang, PIC & Layout (${warehouses.length})`, icon: WarehouseIcon },
               { id: 'pallets', label: `No. Pallet (${masterPallets.length})`, icon: ScanBarcode },
               { id: 'items', label: `Nama Barang (${masterItems.length})`, icon: Package },
               { id: 'units', label: `Nama Satuan (${masterUnits.length})`, icon: Ruler },
@@ -385,292 +518,466 @@ export function MasterDataManager({
         </div>
       )}
 
-      {/* TAB 1: GUDANG & PIC */}
+      {/* TAB 1: GUDANG, PIC & CUSTOM LAYOUT */}
       {activeTab === 'warehouses' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
-            <div className="p-5">
-              <h2 className="text-base font-semibold text-slate-900">
-                Daftar Gudang &amp; PIC Penanggung Jawab
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Setiap gudang memiliki PIC dan daftar No. Pallet tersendiri.
-              </p>
+        <div className="space-y-6">
+          {onlineStaffPics.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-600">
+                <strong className="text-slate-900">Sesi Staff PIC Aktif Saat Ini:</strong>{' '}
+                {onlineStaffPics.map((p) => p.name).join(', ')}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {onlineStaffPics.map((p) => (
+                  <button
+                    key={p.uid}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleReleaseStaff(p.uid, p.name)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                  >
+                    <UserX className="w-3.5 h-3.5 text-red-600" />
+                    <span>Lepas Login {p.name}</span>
+                  </button>
+                ))}
+              </div>
             </div>
+          )}
 
-            {warehouses.length === 0 ? (
-              <div className="p-8 text-center">
-                <WarehouseIcon className="w-7 h-7 text-slate-300 mx-auto" />
-                <p className="mt-2 text-sm text-slate-700 font-medium">Belum ada gudang terdaftar</p>
-                <p className="mt-1 text-xs text-slate-500">
-                  Tambahkan nama gudang dan PIC pada formulir di samping kanan.
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
+              <div className="p-5">
+                <h2 className="text-base font-semibold text-slate-900">
+                  Daftar Gudang, PIC &amp; Zona Layout
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Tambah Racking, Kontainer, Freezer, Chiller, atau Cold Storage tanpa batas per gudang.
                 </p>
               </div>
-            ) : (
-              <div className="divide-y divide-slate-200">
-                {warehouses.map((wh) => {
-                  const isSelected = wh.id === selectedWarehouseId;
-                  const zoneCount = parseZonesList(wh.zones).length;
-                  const registeredPalletsCount = masterPallets.filter(
-                    (mp) => mp.warehouseId === wh.id
-                  ).length;
-                  const occupied = pallets.filter(
-                    (p) => p.warehouseId === wh.id && p.status === 'occupied'
-                  ).length;
 
-                  return (
-                    <div
-                      key={wh.id}
-                      className={`p-5 space-y-3 ${isSelected ? 'bg-blue-50/30' : ''}`}
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-mono font-semibold text-slate-900">
-                              {wh.code}
-                            </span>
-                            <span aria-hidden="true" className="text-slate-300">·</span>
-                            <span className="text-sm font-semibold text-slate-900">{wh.name}</span>
+              {warehouses.length === 0 ? (
+                <div className="p-8 text-center">
+                  <WarehouseIcon className="w-7 h-7 text-slate-300 mx-auto" />
+                  <p className="mt-2 text-sm text-slate-700 font-medium">Belum ada gudang terdaftar</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Tambahkan nama gudang, PIC, dan zona layout pada formulir di samping kanan.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200">
+                  {warehouses.map((wh) => {
+                    const isSelected = wh.id === selectedWarehouseId;
+                    const registeredPalletsCount = masterPallets.filter(
+                      (mp) => mp.warehouseId === wh.id
+                    ).length;
+                    const occupied = pallets.filter(
+                      (p) => p.warehouseId === wh.id && p.status === 'occupied'
+                    ).length;
+                    const customZones = wh.customZones || [];
+
+                    return (
+                      <div
+                        key={wh.id}
+                        className={`p-5 space-y-4 ${isSelected ? 'bg-blue-50/20' : ''}`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-mono font-semibold text-slate-900">
+                                {wh.code}
+                              </span>
+                              <span aria-hidden="true" className="text-slate-300">·</span>
+                              <span className="text-sm font-semibold text-slate-900">{wh.name}</span>
+                            </div>
+                            {wh.location && (
+                              <p className="mt-0.5 text-xs text-slate-600">{wh.location}</p>
+                            )}
+                            <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
+                              {customZones.length} zona layout · {registeredPalletsCount} No. Pallet ·{' '}
+                              {occupied} item/pallet terisi
+                            </p>
                           </div>
-                          {wh.location && (
-                            <p className="mt-0.5 text-xs text-slate-600">{wh.location}</p>
-                          )}
-                          <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-                            Lorong {wh.zones} ({zoneCount * wh.baysPerZone} slot rak) ·{' '}
-                            {registeredPalletsCount} No. Pallet Master · {occupied} terisi
-                          </p>
-                        </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          {isSelected ? (
-                            <button
-                              type="button"
-                              onClick={onProceedToScan}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 cursor-pointer whitespace-nowrap"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Aktif — Scan SO</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => onSelectWarehouse(wh.id)}
-                              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-                            >
-                              Pilih Gudang
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPalletWhId(wh.id);
-                              setActiveTab('pallets');
-                            }}
-                            className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap"
-                          >
-                            Atur Pallet
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteWarehouse(wh.id)}
-                            title="Hapus gudang"
-                            className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* PICs assigned to this warehouse */}
-                      <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
-                        <span className="text-slate-500 font-medium">PIC Gudang:</span>
-                        {(!wh.pics || wh.pics.length === 0) && (
-                          <span className="text-slate-400">Belum ditetapkan</span>
-                        )}
-                        {(wh.pics || []).map((pic) => (
-                          <span
-                            key={pic}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 border border-slate-200 rounded text-slate-800"
-                          >
-                            <span>{pic}</span>
-                            <button
-                              type="button"
-                              onClick={() => void handleRemovePicFromWarehouse(wh, pic)}
-                              className="text-slate-400 hover:text-red-700 cursor-pointer"
-                              aria-label={`Hapus PIC ${pic}`}
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </span>
-                        ))}
-
-                        {addingPicWhId === wh.id ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              value={newPicName}
-                              onChange={(e) => setNewPicName(e.target.value)}
-                              placeholder="Nama PIC..."
-                              className="h-7 px-2 text-xs border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
-                            />
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleAddPicToWarehouse(wh)}
-                              className="h-7 px-2.5 text-xs font-medium text-white bg-blue-700 rounded hover:bg-blue-800 cursor-pointer"
-                            >
-                              Simpan
-                            </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isSelected ? (
+                              <button
+                                type="button"
+                                onClick={onProceedToScan}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Aktif — Scan SO</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => onSelectWarehouse(wh.id)}
+                                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                              >
+                                Pilih Gudang
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
-                                setAddingPicWhId(null);
-                                setNewPicName('');
+                                setPalletWhId(wh.id);
+                                setActiveTab('pallets');
                               }}
-                              className="h-7 px-2 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap"
                             >
-                              Batal
+                              Atur Pallet
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteWarehouse(wh.id)}
+                              title="Hapus gudang"
+                              className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAddingPicWhId(wh.id);
-                              setNewPicName('');
-                            }}
-                            className="inline-flex items-center gap-1 text-blue-700 hover:underline font-medium cursor-pointer"
-                          >
-                            <UserPlus className="w-3.5 h-3.5" />
-                            <span>Tambah PIC</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                        </div>
 
-          <form
-            onSubmit={handleCreateWarehouse}
-            className="lg:col-span-5 bg-white border border-slate-200 rounded-lg divide-y divide-slate-200"
-          >
-            <div className="p-5">
-              <h2 className="text-base font-semibold text-slate-900">Tambah Master Gudang</h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Isi nama gudang dan PIC penanggung jawabnya.
-              </p>
+                        {/* PICs assigned to this warehouse */}
+                        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-slate-500 font-medium">PIC Gudang:</span>
+                          {(!wh.pics || wh.pics.length === 0) && (
+                            <span className="text-slate-400">Belum ditetapkan</span>
+                          )}
+                          {(wh.pics || []).map((pic) => (
+                            <span
+                              key={pic}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 border border-slate-200 rounded text-slate-800"
+                            >
+                              <span>{pic}</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleRemovePicFromWarehouse(wh, pic)}
+                                className="text-slate-400 hover:text-red-700 cursor-pointer"
+                                aria-label={`Hapus PIC ${pic}`}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+
+                          {addingPicWhId === wh.id ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={newPicName}
+                                onChange={(e) => setNewPicName(e.target.value)}
+                                placeholder="Nama PIC..."
+                                className="h-7 px-2 text-xs border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                              />
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleAddPicToWarehouse(wh)}
+                                className="h-7 px-2.5 text-xs font-medium text-white bg-blue-700 rounded hover:bg-blue-800 cursor-pointer"
+                              >
+                                Simpan
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddingPicWhId(null);
+                                  setNewPicName('');
+                                }}
+                                className="h-7 px-2 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAddingPicWhId(wh.id);
+                                setNewPicName('');
+                              }}
+                              className="inline-flex items-center gap-1 text-blue-700 hover:underline font-medium cursor-pointer"
+                            >
+                              <UserPlus className="w-3.5 h-3.5" />
+                              <span>Tambah PIC</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Custom SKU Map Zones inside this warehouse */}
+                        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="text-slate-500 font-medium inline-flex items-center gap-1.5">
+                              <Layers className="w-3.5 h-3.5 text-slate-400" />
+                              <span>Zona Layout Peta SKU ({customZones.length}):</span>
+                            </span>
+                            {addingZoneWhId !== wh.id && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddingZoneWhId(wh.id);
+                                  setNewZoneName('');
+                                  setNewZoneCode('');
+                                  setNewZoneTemp('');
+                                }}
+                                className="inline-flex items-center gap-1 text-blue-700 hover:underline font-medium cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Tambah Zona Layout</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {customZones.length === 0 ? (
+                            <p className="text-xs text-slate-400">
+                              Belum ada zona khusus. Klik "Tambah Zona Layout" untuk membuat Racking,
+                              Kontainer, Freezer, Chiller, atau Cold Storage.
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {customZones.map((zn) => {
+                                const meta = ZONE_TYPE_META[zn.type];
+                                return (
+                                  <div
+                                    key={zn.id}
+                                    className="px-3 py-2 bg-slate-50 border border-slate-200 rounded flex items-center justify-between gap-2"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold text-slate-900 truncate">
+                                        {zn.name}
+                                        {zn.temperature ? ` (${zn.temperature})` : ''}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 truncate">
+                                        {meta.label} · {meta.storageLabel}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteZoneFromWarehouse(wh.id, zn.id)}
+                                      className="p-1 text-slate-400 hover:text-red-700 cursor-pointer shrink-0"
+                                      title="Hapus zona"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {addingZoneWhId === wh.id && (
+                            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                                <div className="sm:col-span-4">
+                                  <select
+                                    aria-label="Tipe Zona"
+                                    value={newZoneType}
+                                    onChange={(e) => setNewZoneType(e.target.value as ZoneType)}
+                                    className="w-full h-8 px-2 text-xs bg-white border border-slate-300 rounded"
+                                  >
+                                    {ALL_ZONE_TYPES.map((zt) => (
+                                      <option key={zt} value={zt}>
+                                        {ZONE_TYPE_META[zt].label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="sm:col-span-5">
+                                  <input
+                                    type="text"
+                                    value={newZoneName}
+                                    onChange={(e) => setNewZoneName(e.target.value)}
+                                    placeholder="Nama zona (mis: Racking A / Freezer 1)"
+                                    className="w-full h-8 px-2 text-xs bg-white border border-slate-300 rounded"
+                                  />
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <input
+                                    type="text"
+                                    value={newZoneTemp}
+                                    onChange={(e) => setNewZoneTemp(e.target.value)}
+                                    placeholder="Suhu (opsional)"
+                                    className="w-full h-8 px-2 text-xs bg-white border border-slate-300 rounded"
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                                <span>Mode: {ZONE_TYPE_META[newZoneType].storageLabel}</span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setAddingZoneWhId(null)}
+                                    className="px-2.5 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleAddZoneToWarehouse(wh.id)}
+                                    className="px-3 py-1 text-xs font-semibold text-white bg-blue-700 rounded hover:bg-blue-800 cursor-pointer"
+                                  >
+                                    Simpan Zona
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            <div className="p-5 space-y-4">
-              <div>
-                <label htmlFor="wh-name" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Nama Gudang *
-                </label>
-                <input
-                  id="wh-name"
-                  type="text"
-                  required
-                  maxLength={BLUEPRINT_LIMITS.WAREHOUSE_NAME_MAX}
-                  value={whName}
-                  onChange={(e) => setWhName(e.target.value)}
-                  placeholder="Contoh: Gudang Bahan Baku A"
-                  className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
+            {/* Right Form: Create Warehouse + Draft Zones */}
+            <form
+              onSubmit={handleCreateWarehouse}
+              className="lg:col-span-5 bg-white border border-slate-200 rounded-lg divide-y divide-slate-200"
+            >
+              <div className="p-5">
+                <h2 className="text-base font-semibold text-slate-900">Tambah Master Gudang</h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Isi nama gudang, PIC gudang, dan zona penyimpanan awal.
+                </p>
               </div>
 
-              <div>
-                <label htmlFor="wh-pics" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  PIC Gudang (pisahkan koma jika lebih dari satu)
-                </label>
-                <input
-                  id="wh-pics"
-                  type="text"
-                  value={whPicsInput}
-                  onChange={(e) => setWhPicsInput(e.target.value)}
-                  placeholder="Contoh: Budi, Andi"
-                  className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
+              <div className="p-5 space-y-4">
                 <div>
-                  <label htmlFor="wh-code" className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Kode Gudang (Opsional)
+                  <label htmlFor="wh-name" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Nama Gudang *
                   </label>
                   <input
-                    id="wh-code"
+                    id="wh-name"
                     type="text"
-                    maxLength={BLUEPRINT_LIMITS.WAREHOUSE_CODE_MAX}
-                    value={whCode}
-                    onChange={(e) => setWhCode(e.target.value.toUpperCase())}
-                    placeholder="Otomatis / WH-01"
-                    className="w-full h-10 px-3 text-sm font-mono uppercase text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="wh-loc" className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Lokasi (Opsional)
-                  </label>
-                  <input
-                    id="wh-loc"
-                    type="text"
-                    maxLength={BLUEPRINT_LIMITS.WAREHOUSE_LOCATION_MAX}
-                    value={whLocation}
-                    onChange={(e) => setWhLocation(e.target.value)}
-                    placeholder="Area / Kota"
+                    required
+                    maxLength={BLUEPRINT_LIMITS.WAREHOUSE_NAME_MAX}
+                    value={whName}
+                    onChange={(e) => setWhName(e.target.value)}
+                    placeholder="Contoh: Gudang Cold Chain Jakarta"
                     className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="wh-zones" className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Lorong Peta SKU *
+                  <label htmlFor="wh-pics" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    PIC Gudang (pisahkan koma jika lebih dari satu)
                   </label>
                   <input
-                    id="wh-zones"
+                    id="wh-pics"
                     type="text"
-                    required
-                    maxLength={40}
-                    value={whZones}
-                    onChange={(e) => setWhZones(e.target.value.toUpperCase())}
-                    placeholder="A,B,C,D"
-                    className="w-full h-10 px-3 text-sm font-mono uppercase text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    value={whPicsInput}
+                    onChange={(e) => setWhPicsInput(e.target.value)}
+                    placeholder="Contoh: Budi, Andi, Rina"
+                    className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
-                <div>
-                  <label htmlFor="wh-bays" className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Bay per Lorong *
-                  </label>
-                  <input
-                    id="wh-bays"
-                    type="number"
-                    min={4}
-                    max={16}
-                    required
-                    value={whBays}
-                    onChange={(e) => setWhBays(e.target.value)}
-                    className="w-full h-10 px-3 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="wh-code" className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Kode Gudang (Opsional)
+                    </label>
+                    <input
+                      id="wh-code"
+                      type="text"
+                      maxLength={BLUEPRINT_LIMITS.WAREHOUSE_CODE_MAX}
+                      value={whCode}
+                      onChange={(e) => setWhCode(e.target.value.toUpperCase())}
+                      placeholder="Otomatis / WH-01"
+                      className="w-full h-10 px-3 text-sm font-mono uppercase text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="wh-loc" className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Lokasi (Opsional)
+                    </label>
+                    <input
+                      id="wh-loc"
+                      type="text"
+                      maxLength={BLUEPRINT_LIMITS.WAREHOUSE_LOCATION_MAX}
+                      value={whLocation}
+                      onChange={(e) => setWhLocation(e.target.value)}
+                      placeholder="Area / Kota"
+                      className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                </div>
+
+                {/* Initial Custom Layout Zones Builder */}
+                <div className="pt-3 border-t border-slate-200 space-y-3">
+                  <span className="block text-xs font-medium text-slate-700">
+                    Zona Layout Awal (Racking / Kontainer / Freezer / Chiller / Cold Storage)
+                  </span>
+
+                  <div className="grid grid-cols-12 gap-2">
+                    <select
+                      aria-label="Tipe Zona Baru"
+                      value={draftZoneType}
+                      onChange={(e) => setDraftZoneType(e.target.value as ZoneType)}
+                      className="col-span-5 h-9 px-2 text-xs bg-white border border-slate-300 rounded-md"
+                    >
+                      {ALL_ZONE_TYPES.map((zt) => (
+                        <option key={zt} value={zt}>
+                          {ZONE_TYPE_META[zt].label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={draftZoneName}
+                      onChange={(e) => setDraftZoneName(e.target.value)}
+                      placeholder="Nama (mis: Racking A)"
+                      className="col-span-5 h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-md"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddDraftZone}
+                      className="col-span-2 h-9 inline-flex items-center justify-center text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+                    >
+                      Tambah
+                    </button>
+                  </div>
+
+                  {draftZones.length > 0 && (
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                      {draftZones.map((dz) => (
+                        <div
+                          key={dz.id}
+                          className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="truncate">
+                            <strong>{dz.name}</strong> · {ZONE_TYPE_META[dz.type].label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftZones((prev) => prev.filter((item) => item.id !== dz.id))
+                            }
+                            className="text-slate-400 hover:text-red-700 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
-            </div>
 
-            <div className="px-5 py-4 bg-slate-50 flex justify-end">
-              <button
-                type="submit"
-                disabled={isBusy}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Simpan Gudang</span>
-              </button>
-            </div>
-          </form>
+              <div className="px-5 py-4 bg-slate-50 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isBusy}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Simpan Gudang</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -690,7 +997,10 @@ export function MasterDataManager({
               <select
                 aria-label="Pilih Gudang untuk Master Pallet"
                 value={effectivePalletWhId}
-                onChange={(e) => setPalletWhId(e.target.value)}
+                onChange={(e) => {
+                  setPalletWhId(e.target.value);
+                  setPalletZoneId('');
+                }}
                 className="h-9 px-3 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
               >
                 {warehouses.length === 0 && <option value="">Belum ada gudang</option>}
@@ -717,8 +1027,8 @@ export function MasterDataManager({
                       <p className="text-xs font-mono font-semibold text-slate-900 truncate">
                         {mp.palletNo}
                       </p>
-                      <p className="text-[11px] text-slate-500">
-                        {mp.zone === 'Overflow' ? 'Overflow' : `Lorong ${mp.zone} · Bay ${mp.bay}`}
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {mp.zone && mp.zone !== 'Overflow' ? mp.zone : 'Umum'}
                       </p>
                     </div>
                     <button
@@ -743,10 +1053,31 @@ export function MasterDataManager({
               <div className="p-5">
                 <h2 className="text-base font-semibold text-slate-900">Tambah No. Pallet</h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Masukkan satu atau beberapa nomor pallet (pisahkan dengan koma atau baris baru).
+                  Untuk zona Racking, Kontainer, dan Cold Storage (kapasitas tak terbatas).
                 </p>
               </div>
               <div className="p-5 space-y-4">
+                {palletCompatibleZones.length > 0 && (
+                  <div>
+                    <label htmlFor="mp-zone" className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Penempatan Zona Default (Opsional)
+                    </label>
+                    <select
+                      id="mp-zone"
+                      value={palletZoneId}
+                      onChange={(e) => setPalletZoneId(e.target.value)}
+                      className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md"
+                    >
+                      <option value="">Otomatis / Umum</option>
+                      {palletCompatibleZones.map((zn) => (
+                        <option key={zn.id} value={zn.id}>
+                          {zn.name} ({ZONE_TYPE_META[zn.type].label})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div>
                   <label
                     htmlFor="mp-input"
@@ -760,7 +1091,7 @@ export function MasterDataManager({
                     required
                     value={palletInput}
                     onChange={(e) => setPalletInput(e.target.value)}
-                    placeholder="Contoh: PLT-A01, PLT-A02, P-105"
+                    placeholder="Contoh: PLT-A01, PLT-A02, KNT-01"
                     className="w-full p-3 text-sm font-mono uppercase text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
@@ -901,7 +1232,7 @@ export function MasterDataManager({
                   maxLength={BLUEPRINT_LIMITS.ITEM_NAME_MAX}
                   value={itemName}
                   onChange={(e) => setItemName(e.target.value)}
-                  placeholder="Contoh: Gula Pasir Kemasan 1 Kg"
+                  placeholder="Contoh: Daging Sapi Beku 1 Kg"
                   className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
@@ -916,7 +1247,7 @@ export function MasterDataManager({
                   maxLength={BLUEPRINT_LIMITS.UNIT_MAX}
                   value={itemDefaultUnit}
                   onChange={(e) => setItemDefaultUnit(e.target.value)}
-                  placeholder="Contoh: Karton / Sak / Box"
+                  placeholder="Contoh: Karton / Kg / Box"
                   className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
                 <datalist id="master-unit-options">
@@ -995,7 +1326,7 @@ export function MasterDataManager({
                   maxLength={BLUEPRINT_LIMITS.UNIT_MAX}
                   value={unitName}
                   onChange={(e) => setUnitName(e.target.value)}
-                  placeholder="Contoh: Karton, Box, Sak, Pcs"
+                  placeholder="Contoh: Karton, Box, Sak, Kg"
                   className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>

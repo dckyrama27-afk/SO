@@ -15,8 +15,8 @@ import { LiveSkuMap } from './components/LiveSkuMap';
 import { LoginScreen } from './components/LoginScreen';
 import { MasterDataManager } from './components/MasterDataManager';
 import { SoHistoryDashboard } from './components/SoHistoryDashboard';
-import { StockOpnameWorkspace } from './components/StockOpnameWorkspace';
-import { getTodayLocalDate } from './lib/palletUtils';
+import { type ScanPrefillTarget, StockOpnameWorkspace } from './components/StockOpnameWorkspace';
+import { getRoleLabel, getTodayLocalDate } from './lib/palletUtils';
 import {
   ApiError,
   fetchWmsState,
@@ -32,17 +32,23 @@ import type {
   PalletSku,
   SoRecord,
   UserProfile,
+  UserRole,
   Warehouse,
 } from './types/wms';
 
 const STORAGE_WH_KEY = 'palletgrid_selected_warehouse';
 
-const NAV_ITEMS: { id: AppView; label: string; icon: typeof ScanBarcode }[] = [
-  { id: 'so-input', label: 'Scan & Input SO', icon: ScanBarcode },
-  { id: 'sku-map', label: 'Peta SKU Real-Time', icon: MapIcon },
-  { id: 'history', label: 'Riwayat SO', icon: ClipboardList },
-  { id: 'excel-report', label: 'Tarik Report Excel', icon: FileSpreadsheet },
-  { id: 'master-data', label: 'Master Data', icon: Database },
+const ALL_NAV_ITEMS: {
+  id: AppView;
+  label: string;
+  icon: typeof ScanBarcode;
+  roles: UserRole[];
+}[] = [
+  { id: 'so-input', label: 'Scan & Input SO', icon: ScanBarcode, roles: ['spv', 'leader', 'staff'] },
+  { id: 'sku-map', label: 'Peta SKU Real-Time', icon: MapIcon, roles: ['spv', 'leader', 'staff'] },
+  { id: 'history', label: 'Riwayat SO', icon: ClipboardList, roles: ['spv', 'leader'] },
+  { id: 'excel-report', label: 'Tarik Report Excel', icon: FileSpreadsheet, roles: ['spv', 'leader'] },
+  { id: 'master-data', label: 'Master Data', icon: Database, roles: ['spv'] },
 ];
 
 function AppContent() {
@@ -69,7 +75,7 @@ function AppContent() {
     }
   });
   const [soDate, setSoDate] = useState<string>(getTodayLocalDate);
-  const [prefillPalletNo, setPrefillPalletNo] = useState<string | null>(null);
+  const [prefillTarget, setPrefillTarget] = useState<ScanPrefillTarget | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -89,6 +95,19 @@ function AppContent() {
       mounted = false;
     };
   }, []);
+
+  const visibleNavItems = useMemo(() => {
+    if (!user) return [];
+    return ALL_NAV_ITEMS.filter((item) => item.roles.includes(user.role));
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const isAllowed = visibleNavItems.some((item) => item.id === activeView);
+    if (!isAllowed) {
+      setActiveView('so-input');
+    }
+  }, [user, visibleNavItems, activeView]);
 
   const refreshState = useCallback(async () => {
     if (!user) return;
@@ -165,6 +184,14 @@ function AppContent() {
     }
   };
 
+  const handleAuthenticated = (authedUser: UserProfile, preferredWarehouseId?: string) => {
+    if (preferredWarehouseId) {
+      handleSelectWarehouse(preferredWarehouseId);
+    }
+    setActiveView('so-input');
+    setUser(authedUser);
+  };
+
   const handleLogout = async () => {
     await logoutOperator();
     setUser(null);
@@ -176,20 +203,20 @@ function AppContent() {
   );
 
   const currentNavLabel = useMemo(
-    () => NAV_ITEMS.find((item) => item.id === activeView)?.label || 'Workspace',
-    [activeView]
+    () => visibleNavItems.find((item) => item.id === activeView)?.label || 'Workspace',
+    [visibleNavItems, activeView]
   );
 
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm text-slate-500">Memeriksa sesi PIC...</div>
+        <div className="text-sm text-slate-500">Memeriksa sesi pengguna...</div>
       </div>
     );
   }
 
   if (!user) {
-    return <LoginScreen onAuthenticated={(authedUser) => setUser(authedUser)} />;
+    return <LoginScreen onAuthenticated={handleAuthenticated} />;
   }
 
   return (
@@ -224,7 +251,7 @@ function AppContent() {
           </div>
 
           <nav className="p-3 space-y-1">
-            {NAV_ITEMS.map((item) => {
+            {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeView === item.id;
               return (
@@ -253,8 +280,8 @@ function AppContent() {
 
         <div className="p-4 border-t border-slate-200 space-y-3">
           <div className="min-w-0">
-            <p className="text-[11px] uppercase tracking-wider text-slate-400 font-medium">
-              PIC Aktif
+            <p className="text-xs text-slate-500">
+              {getRoleLabel(user.role)}
             </p>
             <p className="text-sm font-semibold text-slate-900 truncate">{user.displayName}</p>
           </div>
@@ -264,7 +291,7 @@ function AppContent() {
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Ganti PIC</span>
+            <span>Keluar / Ganti Akses</span>
           </button>
         </div>
       </aside>
@@ -345,8 +372,8 @@ function AppContent() {
                   onChangeSoDate={setSoDate}
                   pallets={pallets}
                   soRecords={soRecords}
-                  prefillPalletNo={prefillPalletNo}
-                  onClearPrefill={() => setPrefillPalletNo(null)}
+                  prefillTarget={prefillTarget}
+                  onClearPrefill={() => setPrefillTarget(null)}
                   onOpenSkuMap={() => setActiveView('sku-map')}
                   onOpenMasterData={() => setActiveView('master-data')}
                   onDataMutated={refreshState}
@@ -355,20 +382,21 @@ function AppContent() {
 
               {activeView === 'sku-map' && (
                 <LiveSkuMap
+                  user={user}
                   warehouses={warehouses}
                   masterPallets={masterPallets}
                   selectedWarehouseId={selectedWarehouseId}
                   onSelectWarehouse={handleSelectWarehouse}
                   pallets={pallets}
-                  onScanPallet={(palletNo) => {
-                    setPrefillPalletNo(palletNo);
+                  onStartScan={(target) => {
+                    setPrefillTarget(target);
                     setActiveView('so-input');
                   }}
                   onDataMutated={refreshState}
                 />
               )}
 
-              {activeView === 'history' && (
+              {activeView === 'history' && (user.role === 'spv' || user.role === 'leader') && (
                 <SoHistoryDashboard
                   user={user}
                   warehouses={warehouses}
@@ -378,7 +406,7 @@ function AppContent() {
                 />
               )}
 
-              {activeView === 'excel-report' && (
+              {activeView === 'excel-report' && (user.role === 'spv' || user.role === 'leader') && (
                 <ExcelReportView
                   warehouses={warehouses}
                   masterItems={masterItems}
@@ -389,7 +417,7 @@ function AppContent() {
                 />
               )}
 
-              {activeView === 'master-data' && (
+              {activeView === 'master-data' && user.role === 'spv' && (
                 <MasterDataManager
                   warehouses={warehouses}
                   masterItems={masterItems}

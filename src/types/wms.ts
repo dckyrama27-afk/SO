@@ -16,15 +16,37 @@ export const BLUEPRINT_LIMITS = {
   WAREHOUSE_NAME_MAX: 100,
   WAREHOUSE_LOCATION_MIN: 0,
   WAREHOUSE_LOCATION_MAX: 120,
+  ZONE_NAME_MIN: 1,
+  ZONE_NAME_MAX: 60,
   ZONES_PATTERN: /^[A-Z,]+$/,
   DATE_PATTERN: /^\d{4}-\d{2}-\d{2}$/,
 } as const;
 
+export type UserRole = 'spv' | 'leader' | 'staff';
+
+export type ZoneType = 'racking' | 'kontainer' | 'freezer' | 'chiller' | 'cold_storage';
+
+export interface WarehouseZone {
+  id: string;
+  name: string;
+  type: ZoneType;
+  code: string;
+  temperature?: string;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
-  role: 'pic';
+  role: UserRole;
   createdAt?: string;
+}
+
+export interface PicOptionInfo {
+  name: string;
+  warehouseIds: string[];
+  warehouseNames: string[];
+  isOnline: boolean;
+  uid: string;
 }
 
 export interface Warehouse {
@@ -34,6 +56,7 @@ export interface Warehouse {
   location: string;
   zones: string;
   baysPerZone: number;
+  customZones: WarehouseZone[];
   pics: string[];
   isShared: boolean;
   ownerId: string;
@@ -58,6 +81,7 @@ export interface MasterPallet {
   id: string;
   warehouseId: string;
   palletNo: string;
+  zoneId?: string;
   zone: string;
   bay: number;
   createdAt?: string;
@@ -66,6 +90,10 @@ export interface MasterPallet {
 export interface PalletSku {
   id: string;
   warehouseId: string;
+  zoneId: string;
+  zoneName: string;
+  zoneType: ZoneType;
+  entryMode: 'pallet' | 'direct_item';
   palletNo: string;
   zone: string;
   bay: number;
@@ -86,6 +114,10 @@ export interface SoRecord {
   id: string;
   warehouseId: string;
   warehouseName: string;
+  zoneId: string;
+  zoneName: string;
+  zoneType: ZoneType;
+  entryMode: 'pallet' | 'direct_item';
   soDate: string;
   palletNo: string;
   itemName: string;
@@ -101,6 +133,7 @@ export interface SoRecord {
 
 export interface StockOpnameInput {
   warehouseId: string;
+  zoneId: string;
   soDate: string;
   palletNo: string;
   itemName: string;
@@ -108,8 +141,6 @@ export interface StockOpnameInput {
   quantity: number;
   expDate: string;
   notes: string;
-  zoneOverride?: string;
-  bayOverride?: number;
 }
 
 export type AppView = 'so-input' | 'sku-map' | 'history' | 'excel-report' | 'master-data';

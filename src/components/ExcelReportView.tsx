@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react';
 import writeXlsxFile, { type Row } from 'write-excel-file/browser';
 import { Calendar, FileSpreadsheet, UserCheck, Warehouse as WarehouseIcon } from 'lucide-react';
 import {
+  ZONE_TYPE_META,
   evaluateExpiry,
-  formatSlotCode,
   formatTimestampId,
   getMonthStartLocalDate,
   getTodayLocalDate,
@@ -99,7 +99,7 @@ export function ExcelReportView({
   const itemSummaryRows = useMemo(() => {
     const agg = new Map<
       string,
-      { warehouseName: string; itemName: string; unit: string; totalQty: number; palletCount: number }
+      { warehouseName: string; itemName: string; unit: string; totalQty: number; slotCount: number }
     >();
     for (const p of filteredOccupiedPallets) {
       const whName = warehouseMap.get(p.warehouseId)?.name || p.warehouseId;
@@ -107,14 +107,14 @@ export function ExcelReportView({
       const existing = agg.get(key);
       if (existing) {
         existing.totalQty += Number(p.quantity || 0);
-        existing.palletCount += 1;
+        existing.slotCount += 1;
       } else {
         agg.set(key, {
           warehouseName: whName,
           itemName: p.itemName,
           unit: p.unit,
           totalQty: Number(p.quantity || 0),
-          palletCount: 1,
+          slotCount: 1,
         });
       }
     }
@@ -127,12 +127,13 @@ export function ExcelReportView({
     setIsExporting(true);
     setExportStatus(null);
     try {
-      // Sheet 1: Riwayat SO
       const soHeader: Row = [
         headerCell('No'),
         headerCell('Tanggal SO'),
         headerCell('Waktu Input'),
         headerCell('Gudang'),
+        headerCell('Zona'),
+        headerCell('Tipe Zona'),
         headerCell('No. Pallet'),
         headerCell('Nama Barang / SKU'),
         headerCell('Qty'),
@@ -149,7 +150,9 @@ export function ExcelReportView({
           { value: r.soDate, type: String },
           { value: formatTimestampId(r.createdAt), type: String },
           { value: r.warehouseName, type: String },
-          { value: r.palletNo, type: String },
+          { value: r.zoneName || 'Area Umum', type: String },
+          { value: ZONE_TYPE_META[r.zoneType]?.label || r.zoneType, type: String },
+          { value: r.entryMode === 'direct_item' ? 'Langsung' : r.palletNo, type: String },
           { value: r.itemName, type: String },
           { value: Number(r.quantity || 0), type: Number },
           { value: r.unit, type: String },
@@ -160,13 +163,13 @@ export function ExcelReportView({
         ];
       });
 
-      // Sheet 2: Posisi Peta SKU Saat Ini
       const mapHeader: Row = [
         headerCell('No'),
         headerCell('Gudang'),
         headerCell('PIC Gudang'),
+        headerCell('Zona'),
+        headerCell('Tipe Zona'),
         headerCell('No. Pallet'),
-        headerCell('Lokasi Rak'),
         headerCell('Nama Barang / SKU'),
         headerCell('Qty'),
         headerCell('Satuan'),
@@ -180,8 +183,9 @@ export function ExcelReportView({
           { value: idx + 1, type: Number },
           { value: wh ? `${wh.code} - ${wh.name}` : p.warehouseId, type: String },
           { value: wh?.pics?.join(', ') || '-', type: String },
-          { value: p.palletNo, type: String },
-          { value: formatSlotCode(p.zone, p.bay), type: String },
+          { value: p.zoneName || 'Area Umum', type: String },
+          { value: ZONE_TYPE_META[p.zoneType]?.label || p.zoneType, type: String },
+          { value: p.entryMode === 'direct_item' ? 'Langsung' : p.palletNo, type: String },
           { value: p.itemName, type: String },
           { value: Number(p.quantity || 0), type: Number },
           { value: p.unit, type: String },
@@ -191,12 +195,11 @@ export function ExcelReportView({
         ];
       });
 
-      // Sheet 3: Rekap Barang
       const summaryHeader: Row = [
         headerCell('No'),
         headerCell('Gudang'),
         headerCell('Nama Barang / SKU'),
-        headerCell('Jumlah Pallet'),
+        headerCell('Jumlah Posisi'),
         headerCell('Total Qty'),
         headerCell('Satuan'),
       ];
@@ -204,18 +207,17 @@ export function ExcelReportView({
         { value: idx + 1, type: Number },
         { value: row.warehouseName, type: String },
         { value: row.itemName, type: String },
-        { value: row.palletCount, type: Number },
+        { value: row.slotCount, type: Number },
         { value: row.totalQty, type: Number },
         { value: row.unit, type: String },
       ]);
 
-      // Sheet 4: Master Data Gudang & Pallet
       const masterHeader: Row = [
         headerCell('Tipe Master'),
         headerCell('Gudang'),
         headerCell('Kode / Nomor'),
         headerCell('Nama / Detail'),
-        headerCell('PIC / Satuan Default'),
+        headerCell('PIC / Keterangan'),
       ];
       const masterBody: Row[] = [];
       for (const wh of warehouses) {
@@ -224,9 +226,18 @@ export function ExcelReportView({
           { value: 'Gudang', type: String },
           { value: wh.name, type: String },
           { value: wh.code, type: String },
-          { value: wh.location || `Lorong ${wh.zones}`, type: String },
+          { value: wh.location || '-', type: String },
           { value: (wh.pics || []).join(', ') || '-', type: String },
         ]);
+        for (const zn of wh.customZones || []) {
+          masterBody.push([
+            { value: 'Zona Layout', type: String },
+            { value: wh.name, type: String },
+            { value: zn.code, type: String },
+            { value: `${zn.name} (${ZONE_TYPE_META[zn.type].label})`, type: String },
+            { value: zn.temperature || ZONE_TYPE_META[zn.type].storageLabel, type: String },
+          ]);
+        }
       }
       for (const mp of masterPallets) {
         if (warehouseId !== 'all' && mp.warehouseId !== warehouseId) continue;
@@ -235,7 +246,7 @@ export function ExcelReportView({
           { value: 'No. Pallet', type: String },
           { value: wh?.name || mp.warehouseId, type: String },
           { value: mp.palletNo, type: String },
-          { value: formatSlotCode(mp.zone, mp.bay), type: String },
+          { value: mp.zone || 'Umum', type: String },
           { value: (wh?.pics || []).join(', ') || '-', type: String },
         ]);
       }
@@ -269,14 +280,16 @@ export function ExcelReportView({
               { width: 14 },
               { width: 12 },
               { width: 24 },
+              { width: 18 },
+              { width: 15 },
               { width: 16 },
               { width: 30 },
               { width: 10 },
               { width: 12 },
               { width: 14 },
-              { width: 16 },
+              { width: 14 },
               { width: 18 },
-              { width: 28 },
+              { width: 26 },
             ],
           },
           {
@@ -284,10 +297,11 @@ export function ExcelReportView({
             data: [mapHeader, ...mapBody],
             columns: [
               { width: 6 },
-              { width: 26 },
-              { width: 22 },
+              { width: 24 },
+              { width: 20 },
+              { width: 18 },
+              { width: 15 },
               { width: 16 },
-              { width: 14 },
               { width: 30 },
               { width: 10 },
               { width: 12 },
@@ -316,7 +330,7 @@ export function ExcelReportView({
               { width: 24 },
               { width: 18 },
               { width: 30 },
-              { width: 24 },
+              { width: 26 },
             ],
           },
         ]
@@ -334,7 +348,6 @@ export function ExcelReportView({
 
   return (
     <div className="space-y-6">
-      {/* Filter & Download Header */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end">
           <div className="lg:col-span-2">
@@ -432,7 +445,6 @@ export function ExcelReportView({
           </div>
         )}
 
-        {/* Summary metrics */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-200">
           <div>
             <p className="text-xs text-slate-500">Baris Riwayat SO</p>
@@ -441,7 +453,7 @@ export function ExcelReportView({
             </p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Pallet Aktif di Peta</p>
+            <p className="text-xs text-slate-500">Posisi Aktif di Peta</p>
             <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
               {filteredOccupiedPallets.length}
             </p>
@@ -507,6 +519,7 @@ export function ExcelReportView({
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
                     <th className="py-2.5 px-4 whitespace-nowrap">Tanggal</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Gudang</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Zona</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">No. Pallet</th>
                     <th className="py-2.5 px-4">Nama Barang</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Qty</th>
@@ -524,8 +537,11 @@ export function ExcelReportView({
                       <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
                         {r.warehouseName}
                       </td>
+                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                        {r.zoneName} ({ZONE_TYPE_META[r.zoneType]?.label || r.zoneType})
+                      </td>
                       <td className="py-2.5 px-4 font-mono font-semibold text-xs text-slate-900 whitespace-nowrap">
-                        {r.palletNo}
+                        {r.entryMode === 'direct_item' ? 'Langsung' : r.palletNo}
                       </td>
                       <td className="py-2.5 px-4 text-slate-900">{r.itemName}</td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
@@ -550,15 +566,15 @@ export function ExcelReportView({
           <div className="overflow-x-auto">
             {filteredOccupiedPallets.length === 0 ? (
               <div className="p-10 text-center text-sm text-slate-500">
-                Belum ada pallet terisi pada filter yang dipilih.
+                Belum ada posisi aktif pada filter yang dipilih.
               </div>
             ) : (
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
                     <th className="py-2.5 px-4 whitespace-nowrap">Gudang</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Zona</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">No. Pallet</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">Lokasi Rak</th>
                     <th className="py-2.5 px-4">Nama Barang</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Qty</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Satuan</th>
@@ -572,11 +588,11 @@ export function ExcelReportView({
                       <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
                         {warehouseMap.get(p.warehouseId)?.name || p.warehouseId}
                       </td>
-                      <td className="py-2.5 px-4 font-mono font-semibold text-xs text-slate-900 whitespace-nowrap">
-                        {p.palletNo}
+                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                        {p.zoneName} ({ZONE_TYPE_META[p.zoneType]?.label || p.zoneType})
                       </td>
-                      <td className="py-2.5 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
-                        {formatSlotCode(p.zone, p.bay)}
+                      <td className="py-2.5 px-4 font-mono font-semibold text-xs text-slate-900 whitespace-nowrap">
+                        {p.entryMode === 'direct_item' ? 'Langsung' : p.palletNo}
                       </td>
                       <td className="py-2.5 px-4 text-slate-900">{p.itemName}</td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
@@ -609,7 +625,7 @@ export function ExcelReportView({
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
                     <th className="py-2.5 px-4 whitespace-nowrap">Gudang</th>
                     <th className="py-2.5 px-4">Nama Barang</th>
-                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Jumlah Pallet</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Jumlah Posisi</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Total Qty</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Satuan</th>
                   </tr>
@@ -625,7 +641,7 @@ export function ExcelReportView({
                       </td>
                       <td className="py-2.5 px-4 font-medium text-slate-900">{row.itemName}</td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
-                        {row.palletCount}
+                        {row.slotCount}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
                         {row.totalQty.toLocaleString('id-ID')}
