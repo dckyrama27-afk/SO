@@ -7,10 +7,11 @@ import {
   parseZonesList,
 } from '../lib/palletUtils';
 import { clearPalletSlot } from '../services/wmsService';
-import type { PalletSku, Warehouse } from '../types/wms';
+import type { MasterPallet, PalletSku, Warehouse } from '../types/wms';
 
 interface LiveSkuMapProps {
   warehouses: Warehouse[];
+  masterPallets: MasterPallet[];
   selectedWarehouseId: string;
   onSelectWarehouse: (warehouseId: string) => void;
   pallets: PalletSku[];
@@ -28,8 +29,15 @@ interface GridSlot {
   pallet: PalletSku | null;
 }
 
+interface OverflowEntry {
+  key: string;
+  palletNo: string;
+  pallet: PalletSku | null;
+}
+
 export function LiveSkuMap({
   warehouses,
+  masterPallets,
   selectedWarehouseId,
   onSelectWarehouse,
   pallets,
@@ -53,25 +61,43 @@ export function LiveSkuMap({
     );
   }, [pallets, activeWarehouse]);
 
-  const { zonesLayout, overflowPallets, stats } = useMemo(() => {
+  const warehouseMasterPallets = useMemo(() => {
+    if (!activeWarehouse) return [];
+    return masterPallets.filter((mp) => mp.warehouseId === activeWarehouse.id);
+  }, [masterPallets, activeWarehouse]);
+
+  const { zonesLayout, overflowEntries, stats } = useMemo(() => {
     if (!activeWarehouse) {
       return {
         zonesLayout: [] as { zone: string; slots: GridSlot[] }[],
-        overflowPallets: [] as PalletSku[],
+        overflowEntries: [] as OverflowEntry[],
         stats: { totalSlots: 0, occupiedCount: 0, emptyCount: 0, expAlertCount: 0 },
       };
     }
 
     const zones = parseZonesList(activeWarehouse.zones);
     const bySlot = new Map<string, PalletSku>();
-    const overflow: PalletSku[] = [];
+    const masterBySlot = new Map<string, string>();
+    const overflowOccupied: PalletSku[] = [];
+    const overflowMaster: MasterPallet[] = [];
+
+    for (const mp of warehouseMasterPallets) {
+      if (mp.zone !== 'Overflow' && mp.bay >= 1 && mp.bay <= activeWarehouse.baysPerZone && zones.includes(mp.zone)) {
+        const key = `${mp.zone}-${mp.bay}`;
+        if (!masterBySlot.has(key)) {
+          masterBySlot.set(key, mp.palletNo);
+        }
+      } else {
+        overflowMaster.push(mp);
+      }
+    }
 
     for (const p of warehousePallets) {
       if (p.zone !== 'Overflow' && p.bay >= 1 && p.bay <= activeWarehouse.baysPerZone && zones.includes(p.zone)) {
         const key = `${p.zone}-${p.bay}`;
         bySlot.set(key, p);
       } else {
-        overflow.push(p);
+        overflowOccupied.push(p);
       }
     }
 
@@ -95,7 +121,7 @@ export function LiveSkuMap({
         }
         slots.push({
           slotCode: formatSlotCode(zone, bay),
-          defaultPalletNo: `PLT-${zone}${String(bay).padStart(2, '0')}`,
+          defaultPalletNo: masterBySlot.get(key) || `PLT-${zone}${String(bay).padStart(2, '0')}`,
           zone,
           bay,
           pallet,
@@ -104,25 +130,46 @@ export function LiveSkuMap({
       return { zone, slots };
     });
 
-    for (const p of overflow) {
+    const overflowList: OverflowEntry[] = [];
+    const seenOverflowCodes = new Set<string>();
+
+    for (const p of overflowOccupied) {
+      seenOverflowCodes.add(p.palletNo.toUpperCase());
       occupiedCount += 1;
       const exp = evaluateExpiry(p.expDate);
       if (exp.status === 'soon' || exp.status === 'expired') {
         expAlertCount += 1;
       }
+      overflowList.push({
+        key: `ov-${p.id}`,
+        palletNo: p.palletNo,
+        pallet: p,
+      });
+    }
+
+    for (const mp of overflowMaster) {
+      if (!seenOverflowCodes.has(mp.palletNo.toUpperCase())) {
+        seenOverflowCodes.add(mp.palletNo.toUpperCase());
+        emptyCount += 1;
+        overflowList.push({
+          key: `mp-${mp.id}`,
+          palletNo: mp.palletNo,
+          pallet: null,
+        });
+      }
     }
 
     return {
       zonesLayout: layout,
-      overflowPallets: overflow,
+      overflowEntries: overflowList,
       stats: {
-        totalSlots: zones.length * activeWarehouse.baysPerZone + overflow.length,
+        totalSlots: zones.length * activeWarehouse.baysPerZone + overflowList.length,
         occupiedCount,
         emptyCount,
         expAlertCount,
       },
     };
-  }, [activeWarehouse, warehousePallets]);
+  }, [activeWarehouse, warehousePallets, warehouseMasterPallets]);
 
   const matchesFilter = (slot: GridSlot): boolean => {
     const q = searchQuery.trim().toLowerCase();
@@ -155,18 +202,18 @@ export function LiveSkuMap({
         if (slot.slotCode === selectedSlotKey) return slot;
       }
     }
-    const ov = overflowPallets.find((p) => p.id === selectedSlotKey);
+    const ov = overflowEntries.find((e) => e.key === selectedSlotKey);
     if (ov) {
       return {
         slotCode: 'Overflow',
         defaultPalletNo: ov.palletNo,
         zone: 'Overflow',
         bay: 0,
-        pallet: ov,
+        pallet: ov.pallet,
       } satisfies GridSlot;
     }
     return null;
-  }, [selectedSlotKey, zonesLayout, overflowPallets]);
+  }, [selectedSlotKey, zonesLayout, overflowEntries]);
 
   const handleClearPallet = async (palletDocId: string) => {
     setIsClearing(true);
@@ -182,7 +229,7 @@ export function LiveSkuMap({
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
         <p className="text-sm font-medium text-slate-700">
-          Pilih atau tambahkan gudang terlebih dahulu untuk melihat peta SKU.
+          Tambahkan gudang pada menu Master Data terlebih dahulu untuk melihat peta SKU.
         </p>
       </div>
     );
@@ -228,7 +275,7 @@ export function LiveSkuMap({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Ketik PLT-A01 atau nama item..."
+                placeholder="Ketik No. Pallet atau nama item..."
                 className="w-full h-10 pl-9 pr-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
@@ -260,6 +307,24 @@ export function LiveSkuMap({
               ))}
             </div>
           </div>
+        </div>
+
+        {/* Warehouse PICs & Master Pallet summary */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 pt-2 border-t border-slate-100">
+          <span>
+            PIC Gudang:{' '}
+            <strong className="font-medium text-slate-800">
+              {activeWarehouse.pics && activeWarehouse.pics.length > 0
+                ? activeWarehouse.pics.join(', ')
+                : 'Belum ditetapkan'}
+            </strong>
+          </span>
+          <span aria-hidden="true" className="text-slate-300">
+            ·
+          </span>
+          <span className="font-mono tabular-nums">
+            Master Pallet Terdaftar: {warehouseMasterPallets.length}
+          </span>
         </div>
 
         {/* 4-column KPI Strip */}
@@ -351,10 +416,10 @@ export function LiveSkuMap({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 w-full">
-                          <span className="text-xs font-mono font-semibold text-slate-900">
-                            {p ? p.palletNo : slot.slotCode}
+                          <span className="text-xs font-mono font-semibold text-slate-900 truncate">
+                            {p ? p.palletNo : slot.defaultPalletNo}
                           </span>
-                          <span className={`text-[11px] font-medium ${statusTextColor}`}>
+                          <span className={`text-[11px] font-medium shrink-0 ${statusTextColor}`}>
                             {statusLabel}
                           </span>
                         </div>
@@ -381,60 +446,72 @@ export function LiveSkuMap({
             );
           })}
 
-          {/* Overflow / Custom Pallet Area */}
-          {overflowPallets.length > 0 && (
+          {/* Overflow / Registered Custom Pallet Area */}
+          {overflowEntries.length > 0 && (
             <section className="bg-white border border-slate-200 rounded-lg p-5">
               <div className="flex items-center justify-between gap-4 pb-3 mb-4 border-b border-slate-200">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Area Overflow / Pallet Non-Rak
+                  Area Overflow / No. Pallet Khusus Gudang
                 </h3>
                 <span className="text-xs font-mono tabular-nums text-slate-500">
-                  {overflowPallets.length} pallet
+                  {overflowEntries.length} pallet
                 </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {overflowPallets
-                  .filter((p) =>
+                {overflowEntries
+                  .filter((entry) =>
                     matchesFilter({
                       slotCode: 'Overflow',
-                      defaultPalletNo: p.palletNo,
+                      defaultPalletNo: entry.palletNo,
                       zone: 'Overflow',
                       bay: 0,
-                      pallet: p,
+                      pallet: entry.pallet,
                     })
                   )
-                  .map((p) => {
-                    const exp = evaluateExpiry(p.expDate);
-                    const isSelected = selectedSlotKey === p.id;
+                  .map((entry) => {
+                    const p = entry.pallet;
+                    const exp = p ? evaluateExpiry(p.expDate) : null;
+                    const isSelected = selectedSlotKey === entry.key;
+
+                    const cardClass = !p
+                      ? 'border-dashed border-slate-300 bg-slate-50/70 hover:border-slate-400'
+                      : exp?.status === 'expired'
+                      ? 'border-red-300 bg-red-50/60'
+                      : exp?.status === 'soon'
+                      ? 'border-amber-300 bg-amber-50/60'
+                      : 'border-emerald-300 bg-emerald-50/40';
+
                     return (
                       <button
-                        key={p.id}
+                        key={entry.key}
                         type="button"
-                        onClick={() => setSelectedSlotKey(p.id)}
-                        className={`text-left p-3 rounded-md border transition-colors cursor-pointer flex flex-col justify-between min-h-[112px] ${
-                          exp.status === 'expired'
-                            ? 'border-red-300 bg-red-50/60'
-                            : exp.status === 'soon'
-                            ? 'border-amber-300 bg-amber-50/60'
-                            : 'border-emerald-300 bg-emerald-50/40'
-                        } ${isSelected ? 'ring-2 ring-blue-600 ring-offset-1' : ''}`}
+                        onClick={() => setSelectedSlotKey(entry.key)}
+                        className={`text-left p-3 rounded-md border transition-colors cursor-pointer flex flex-col justify-between min-h-[112px] ${cardClass} ${
+                          isSelected ? 'ring-2 ring-blue-600 ring-offset-1' : ''
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-2 w-full">
                           <span className="text-xs font-mono font-semibold text-slate-900 truncate">
-                            {p.palletNo}
+                            {entry.palletNo}
                           </span>
-                          <span className="text-[11px] font-medium text-slate-700 shrink-0">
-                            {exp.status === 'none' ? 'Terisi' : exp.label}
+                          <span className="text-[11px] font-medium text-slate-600 shrink-0">
+                            {!p ? 'Kosong' : exp?.status === 'none' ? 'Terisi' : exp?.label}
                           </span>
                         </div>
-                        <div className="mt-2">
-                          <p className="text-xs font-medium text-slate-900 line-clamp-2 leading-snug">
-                            {p.itemName}
-                          </p>
-                          <p className="mt-1.5 text-xs font-mono tabular-nums text-slate-700">
-                            {p.quantity} {p.unit}
-                          </p>
-                        </div>
+                        {p ? (
+                          <div className="mt-2">
+                            <p className="text-xs font-medium text-slate-900 line-clamp-2 leading-snug">
+                              {p.itemName}
+                            </p>
+                            <p className="mt-1.5 text-xs font-mono tabular-nums text-slate-700">
+                              {p.quantity} {p.unit}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="mt-4">
+                            <p className="text-xs text-slate-400">Belum ada SKU</p>
+                          </div>
+                        )}
                       </button>
                     );
                   })}
@@ -509,7 +586,7 @@ export function LiveSkuMap({
                     </p>
                   </div>
                   <div>
-                    <span className="text-xs text-slate-500">Petugas</span>
+                    <span className="text-xs text-slate-500">PIC SO</span>
                     <p className="text-slate-800 truncate">
                       {selectedInspectorData.pallet.operatorName}
                     </p>
@@ -540,13 +617,16 @@ export function LiveSkuMap({
           ) : (
             <div className="p-5 space-y-4">
               <div>
-                <span className="text-xs text-slate-500">Slot Rak Kosong</span>
+                <span className="text-xs text-slate-500">Slot / Pallet Kosong</span>
                 <p className="text-lg font-mono font-semibold text-slate-900">
                   {selectedInspectorData.defaultPalletNo}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Lorong {selectedInspectorData.zone} · Bay{' '}
-                  {String(selectedInspectorData.bay).padStart(2, '0')}
+                  {selectedInspectorData.zone === 'Overflow'
+                    ? 'Area Overflow / Non-Rak'
+                    : `Lorong ${selectedInspectorData.zone} · Bay ${String(
+                        selectedInspectorData.bay
+                      ).padStart(2, '0')}`}
                 </p>
               </div>
               <button
@@ -555,7 +635,7 @@ export function LiveSkuMap({
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors cursor-pointer"
               >
                 <ScanBarcode className="w-4 h-4" />
-                <span>Isi &amp; Scan Slot Ini</span>
+                <span>Isi &amp; Scan Pallet Ini</span>
               </button>
             </div>
           )}

@@ -325,18 +325,14 @@ export function SoHistoryDashboard({
                         {rec.operatorName}
                       </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        {rec.operatorUid === user.uid || user.role === 'supervisor' ? (
-                          <button
-                            type="button"
-                            onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
-                            title="Hapus baris riwayat"
-                            className="p-1 text-slate-400 hover:text-red-700 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        ) : (
-                          <span className="text-xs text-slate-300">—</span>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
+                          title="Hapus baris riwayat"
+                          className="p-1 text-slate-400 hover:text-red-700 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </td>
                     </tr>
                   );

@@ -17,9 +17,12 @@ import {
   parsePalletCoordinate,
   parseZonesList,
 } from '../lib/palletUtils';
-import { deleteSoRecord, initializeStandardWarehouses, submitStockOpname } from '../services/wmsService';
+import { deleteSoRecord, submitStockOpname } from '../services/wmsService';
 import {
   BLUEPRINT_LIMITS,
+  type MasterItem,
+  type MasterPallet,
+  type MasterUnit,
   type PalletSku,
   type SoRecord,
   type UserProfile,
@@ -30,6 +33,9 @@ import { BarcodeScannerModal } from './BarcodeScannerModal';
 interface StockOpnameWorkspaceProps {
   user: UserProfile;
   warehouses: Warehouse[];
+  masterItems: MasterItem[];
+  masterUnits: MasterUnit[];
+  masterPallets: MasterPallet[];
   selectedWarehouseId: string;
   onSelectWarehouse: (warehouseId: string) => void;
   soDate: string;
@@ -39,15 +45,18 @@ interface StockOpnameWorkspaceProps {
   prefillPalletNo: string | null;
   onClearPrefill: () => void;
   onOpenSkuMap: () => void;
-  onOpenWarehouses: () => void;
+  onOpenMasterData: () => void;
   onDataMutated: () => Promise<void>;
 }
 
-const STANDARD_UNITS = ['Karton', 'Box', 'Pcs', 'Sak', 'Drum', 'Kg', 'Liter', 'Pallet'];
+const FALLBACK_UNITS = ['Karton', 'Box', 'Pcs', 'Sak', 'Drum', 'Kg', 'Liter', 'Pallet'];
 
 export function StockOpnameWorkspace({
   user,
   warehouses,
+  masterItems,
+  masterUnits,
+  masterPallets,
   selectedWarehouseId,
   onSelectWarehouse,
   soDate,
@@ -57,13 +66,20 @@ export function StockOpnameWorkspace({
   prefillPalletNo,
   onClearPrefill,
   onOpenSkuMap,
-  onOpenWarehouses,
+  onOpenMasterData,
   onDataMutated,
 }: StockOpnameWorkspaceProps) {
+  const unitOptions = useMemo(() => {
+    if (masterUnits.length > 0) {
+      return masterUnits.map((u) => u.name);
+    }
+    return FALLBACK_UNITS;
+  }, [masterUnits]);
+
   const [palletNo, setPalletNo] = useState('');
   const [itemName, setItemName] = useState('');
   const [quantity, setQuantity] = useState<string>('1');
-  const [unit, setUnit] = useState('Karton');
+  const [unit, setUnit] = useState<string>(() => unitOptions[0] || 'Karton');
   const [customUnit, setCustomUnit] = useState('');
   const [expDate, setExpDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -72,13 +88,18 @@ export function StockOpnameWorkspace({
 
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isInitializingWh, setIsInitializingWh] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
 
   const palletInputRef = useRef<HTMLInputElement | null>(null);
   const itemInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (unit !== 'Lainnya' && !unitOptions.includes(unit)) {
+      setUnit(unitOptions[0] || 'Lainnya');
+    }
+  }, [unitOptions, unit]);
 
   const activeWarehouse = useMemo(
     () => warehouses.find((w) => w.id === selectedWarehouseId) || null,
@@ -94,6 +115,16 @@ export function StockOpnameWorkspace({
   }, [prefillPalletNo, onClearPrefill]);
 
   const normalizedPallet = useMemo(() => normalizePalletCode(palletNo), [palletNo]);
+
+  const warehouseMasterPallets = useMemo(() => {
+    if (!activeWarehouse) return [];
+    return masterPallets.filter((mp) => mp.warehouseId === activeWarehouse.id);
+  }, [masterPallets, activeWarehouse]);
+
+  const isRegisteredMasterPallet = useMemo(() => {
+    if (!normalizedPallet || warehouseMasterPallets.length === 0) return null;
+    return warehouseMasterPallets.some((mp) => mp.palletNo.toUpperCase() === normalizedPallet);
+  }, [normalizedPallet, warehouseMasterPallets]);
 
   const existingPalletEntry = useMemo(() => {
     if (!activeWarehouse || !normalizedPallet) return null;
@@ -122,34 +153,44 @@ export function StockOpnameWorkspace({
   }, [activeWarehouse]);
 
   const quickPalletSamples = useMemo(() => {
-    if (!activeWarehouse) return [];
-    const zones = parseZonesList(activeWarehouse.zones);
-    const list: string[] = [];
-    for (const z of zones.slice(0, 2)) {
-      for (let b = 1; b <= Math.min(4, activeWarehouse.baysPerZone); b += 1) {
-        list.push(`PLT-${z}${String(b).padStart(2, '0')}`);
-      }
+    if (warehouseMasterPallets.length > 0) {
+      return warehouseMasterPallets.slice(0, 12).map((mp) => mp.palletNo);
     }
-    return list;
-  }, [activeWarehouse]);
+    return [];
+  }, [warehouseMasterPallets]);
 
   const sessionRecords = useMemo(() => {
     return soRecords
       .filter((r) => (!activeWarehouse || r.warehouseId === activeWarehouse.id) && r.soDate === soDate)
-      .slice(0, 12);
+      .slice(0, 15);
   }, [soRecords, activeWarehouse, soDate]);
+
+  const applyUnitSelection = (nextUnit: string) => {
+    if (!nextUnit) return;
+    if (unitOptions.includes(nextUnit)) {
+      setUnit(nextUnit);
+      setCustomUnit('');
+    } else {
+      setUnit('Lainnya');
+      setCustomUnit(nextUnit);
+    }
+  };
+
+  const handleSelectItemName = (nextName: string) => {
+    setItemName(nextName);
+    const matched = masterItems.find(
+      (item) => item.name.toLowerCase() === nextName.trim().toLowerCase()
+    );
+    if (matched && matched.defaultUnit) {
+      applyUnitSelection(matched.defaultUnit);
+    }
+  };
 
   const handleApplyExistingData = () => {
     if (!existingPalletEntry) return;
     setItemName(existingPalletEntry.itemName);
     setQuantity(String(existingPalletEntry.quantity));
-    if (STANDARD_UNITS.includes(existingPalletEntry.unit)) {
-      setUnit(existingPalletEntry.unit);
-      setCustomUnit('');
-    } else {
-      setUnit('Lainnya');
-      setCustomUnit(existingPalletEntry.unit);
-    }
+    applyUnitSelection(existingPalletEntry.unit);
     setExpDate(existingPalletEntry.expDate || '');
   };
 
@@ -220,45 +261,21 @@ export function StockOpnameWorkspace({
     }
   };
 
-  const handleInitStandardWarehouses = async () => {
-    setIsInitializingWh(true);
-    setFeedback(null);
-    try {
-      await initializeStandardWarehouses();
-      await onDataMutated();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Gagal memuat daftar gudang.',
-      });
-    } finally {
-      setIsInitializingWh(false);
-    }
-  };
-
   if (warehouses.length === 0) {
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-8 max-w-2xl">
         <WarehouseIcon className="w-8 h-8 text-slate-400" />
-        <h2 className="mt-4 text-lg font-semibold text-slate-900">Belum Ada Gudang Terdaftar</h2>
+        <h2 className="mt-4 text-lg font-semibold text-slate-900">Belum Ada Master Gudang</h2>
         <p className="mt-2 text-sm text-slate-600">
-          Tambahkan fasilitas gudang atau muat konfigurasi gudang standar sebelum memulai proses Stock Opname.
+          Tambahkan nama gudang, PIC gudang, barang, satuan, dan daftar No. Pallet pada menu Master Data sebelum memulai Stock Opname.
         </p>
-        <div className="mt-6 flex flex-wrap items-center gap-3">
+        <div className="mt-6">
           <button
             type="button"
-            onClick={handleInitStandardWarehouses}
-            disabled={isInitializingWh}
-            className="px-4 py-2 text-sm font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-60 transition-colors cursor-pointer"
+            onClick={onOpenMasterData}
+            className="px-4 py-2 text-sm font-semibold text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors cursor-pointer"
           >
-            {isInitializingWh ? 'Menyiapkan Gudang...' : 'Muat 3 Gudang Standar'}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenWarehouses}
-            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
-          >
-            Tambah Gudang Manual
+            Buka Master Data
           </button>
         </div>
       </div>
@@ -268,7 +285,7 @@ export function StockOpnameWorkspace({
   return (
     <div className="space-y-6">
       {/* Top Selection Bar: Warehouse & Date */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5">
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-end">
           <div className="md:col-span-6">
             <label htmlFor="so-warehouse" className="block text-xs font-medium text-slate-600 mb-1.5">
@@ -284,7 +301,8 @@ export function StockOpnameWorkspace({
               >
                 {warehouses.map((wh) => (
                   <option key={wh.id} value={wh.id}>
-                    {wh.code} — {wh.name} ({wh.location})
+                    {wh.code} — {wh.name}
+                    {wh.location ? ` (${wh.location})` : ''}
                   </option>
                 ))}
               </select>
@@ -317,6 +335,25 @@ export function StockOpnameWorkspace({
             </button>
           </div>
         </div>
+
+        {activeWarehouse && (
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+            <span>
+              PIC Gudang:{' '}
+              <strong className="font-medium text-slate-800">
+                {activeWarehouse.pics && activeWarehouse.pics.length > 0
+                  ? activeWarehouse.pics.join(', ')
+                  : 'Belum ditetapkan'}
+              </strong>
+            </span>
+            <span aria-hidden="true" className="text-slate-300">
+              ·
+            </span>
+            <span className="font-mono tabular-nums">
+              Master Pallet Terdaftar: {warehouseMasterPallets.length}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Main 2-Column Operational Grid */}
@@ -371,6 +408,7 @@ export function StockOpnameWorkspace({
                     ref={palletInputRef}
                     id="pallet-no"
                     type="text"
+                    list="master-pallet-datalist"
                     required
                     maxLength={BLUEPRINT_LIMITS.PALLET_NO_MAX}
                     value={palletNo}
@@ -381,15 +419,20 @@ export function StockOpnameWorkspace({
                         itemInputRef.current?.focus();
                       }
                     }}
-                    placeholder="Pindai atau ketik contoh: PLT-A01"
+                    placeholder="Scan barcode atau pilih No. Pallet gudang ini"
                     className="w-full h-11 pl-9 pr-3 text-sm font-mono uppercase text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
                   />
+                  <datalist id="master-pallet-datalist">
+                    {warehouseMasterPallets.map((mp) => (
+                      <option key={mp.id} value={mp.palletNo} />
+                    ))}
+                  </datalist>
                 </div>
               </div>
 
               {quickPalletSamples.length > 0 && (
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-slate-500 mr-1">Slot cepat:</span>
+                  <span className="text-xs text-slate-500 mr-1">Pallet Gudang:</span>
                   {quickPalletSamples.map((code) => (
                     <button
                       key={code}
@@ -412,16 +455,34 @@ export function StockOpnameWorkspace({
 
               {normalizedPallet && (
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                  <div className="flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                    <span>
-                      Posisi Peta:{' '}
-                      <strong className="font-mono text-slate-900">
-                        {zoneOverride
-                          ? formatSlotCode(zoneOverride, Number(bayOverride || 0))
-                          : formatSlotCode(autoCoord.zone, autoCoord.bay)}
-                      </strong>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                      <span>
+                        Posisi Peta:{' '}
+                        <strong className="font-mono text-slate-900">
+                          {zoneOverride
+                            ? formatSlotCode(zoneOverride, Number(bayOverride || 0))
+                            : formatSlotCode(autoCoord.zone, autoCoord.bay)}
+                        </strong>
+                      </span>
                     </span>
+                    {isRegisteredMasterPallet !== null && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span
+                          className={
+                            isRegisteredMasterPallet ? 'text-emerald-700 font-medium' : 'text-amber-700'
+                          }
+                        >
+                          {isRegisteredMasterPallet
+                            ? 'Terdaftar di Master Pallet'
+                            : 'Belum ada di Master Pallet'}
+                        </span>
+                      </>
+                    )}
                   </div>
                   {existingPalletEntry && (
                     <button
@@ -439,20 +500,48 @@ export function StockOpnameWorkspace({
 
             {/* Item Name */}
             <div>
-              <label htmlFor="item-name" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Nama Item / SKU *
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label htmlFor="item-name" className="block text-xs font-medium text-slate-700">
+                  Nama Item / Barang *
+                </label>
+                {masterItems.length > 0 && (
+                  <select
+                    aria-label="Pilih dari Master Barang"
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        handleSelectItemName(e.target.value);
+                      }
+                    }}
+                    className="text-xs text-blue-700 font-medium bg-transparent border-none focus:outline-none cursor-pointer"
+                  >
+                    <option value="">Pilih dari Master Barang ({masterItems.length})</option>
+                    {masterItems.map((it) => (
+                      <option key={it.id} value={it.name}>
+                        {it.name}
+                        {it.defaultUnit ? ` (${it.defaultUnit})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
               <input
                 ref={itemInputRef}
                 id="item-name"
                 type="text"
+                list="master-items-datalist"
                 required
                 maxLength={BLUEPRINT_LIMITS.ITEM_NAME_MAX}
                 value={itemName}
-                onChange={(e) => setItemName(e.target.value)}
-                placeholder="Contoh: Minyak Goreng Kemasan 2L"
+                onChange={(e) => handleSelectItemName(e.target.value)}
+                placeholder="Ketik atau pilih nama barang"
                 className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
               />
+              <datalist id="master-items-datalist">
+                {masterItems.map((it) => (
+                  <option key={it.id} value={it.name} />
+                ))}
+              </datalist>
             </div>
 
             {/* Quantity & Unit */}
@@ -484,7 +573,7 @@ export function StockOpnameWorkspace({
                   onChange={(e) => setUnit(e.target.value)}
                   className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
                 >
-                  {STANDARD_UNITS.map((u) => (
+                  {unitOptions.map((u) => (
                     <option key={u} value={u}>
                       {u}
                     </option>
@@ -603,7 +692,7 @@ export function StockOpnameWorkspace({
 
           <div className="px-5 py-4 bg-slate-50 flex items-center justify-between gap-4">
             <span className="text-xs text-slate-500">
-              Petugas: <strong className="text-slate-800">{user.displayName || user.email}</strong>
+              PIC Aktif: <strong className="text-slate-800">{user.displayName}</strong>
             </span>
             <button
               type="submit"
@@ -672,16 +761,14 @@ export function StockOpnameWorkspace({
                         {rec.unit} · {rec.operatorName}
                       </p>
                     </div>
-                    {(rec.operatorUid === user.uid || user.role === 'supervisor') && (
-                      <button
-                        type="button"
-                        onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
-                        title="Hapus entri"
-                        className="p-1.5 text-slate-400 hover:text-red-700 rounded transition-colors cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => void deleteSoRecord(rec.id).then(() => onDataMutated())}
+                      title="Hapus entri"
+                      className="p-1.5 text-slate-400 hover:text-red-700 rounded transition-colors cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 );
               })}

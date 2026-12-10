@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ClipboardList,
+  Database,
+  FileSpreadsheet,
   LogOut,
   Map as MapIcon,
   Menu,
   ScanBarcode,
-  Warehouse as WarehouseIcon,
   X,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ExcelReportView } from './components/ExcelReportView';
 import { LiveSkuMap } from './components/LiveSkuMap';
 import { LoginScreen } from './components/LoginScreen';
+import { MasterDataManager } from './components/MasterDataManager';
 import { SoHistoryDashboard } from './components/SoHistoryDashboard';
 import { StockOpnameWorkspace } from './components/StockOpnameWorkspace';
-import { WarehouseManager } from './components/WarehouseManager';
 import { getTodayLocalDate } from './lib/palletUtils';
 import {
   ApiError,
@@ -22,7 +24,16 @@ import {
   restoreSession,
   setAuthToken,
 } from './services/wmsService';
-import type { AppView, PalletSku, SoRecord, UserProfile, Warehouse } from './types/wms';
+import type {
+  AppView,
+  MasterItem,
+  MasterPallet,
+  MasterUnit,
+  PalletSku,
+  SoRecord,
+  UserProfile,
+  Warehouse,
+} from './types/wms';
 
 const STORAGE_WH_KEY = 'palletgrid_selected_warehouse';
 
@@ -30,7 +41,8 @@ const NAV_ITEMS: { id: AppView; label: string; icon: typeof ScanBarcode }[] = [
   { id: 'so-input', label: 'Scan & Input SO', icon: ScanBarcode },
   { id: 'sku-map', label: 'Peta SKU Real-Time', icon: MapIcon },
   { id: 'history', label: 'Riwayat SO', icon: ClipboardList },
-  { id: 'warehouses', label: 'Kelola Gudang', icon: WarehouseIcon },
+  { id: 'excel-report', label: 'Tarik Report Excel', icon: FileSpreadsheet },
+  { id: 'master-data', label: 'Master Data', icon: Database },
 ];
 
 function AppContent() {
@@ -41,6 +53,9 @@ function AppContent() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [masterItems, setMasterItems] = useState<MasterItem[]>([]);
+  const [masterUnits, setMasterUnits] = useState<MasterUnit[]>([]);
+  const [masterPallets, setMasterPallets] = useState<MasterPallet[]>([]);
   const [pallets, setPallets] = useState<PalletSku[]>([]);
   const [soRecords, setSoRecords] = useState<SoRecord[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
@@ -65,7 +80,7 @@ function AppContent() {
         }
       })
       .catch(() => {
-        // Ignore transient startup network errors; login screen remains available
+        // Ignore transient startup network errors; entry screen remains available
       })
       .finally(() => {
         if (mounted) setAuthReady(true);
@@ -80,6 +95,9 @@ function AppContent() {
     try {
       const state = await fetchWmsState();
       setWarehouses(state.warehouses);
+      setMasterItems(state.masterItems);
+      setMasterUnits(state.masterUnits);
+      setMasterPallets(state.masterPallets);
       setPallets(state.pallets);
       setSoRecords(state.soRecords);
       setDataError(null);
@@ -98,6 +116,9 @@ function AppContent() {
   useEffect(() => {
     if (!user) {
       setWarehouses([]);
+      setMasterItems([]);
+      setMasterUnits([]);
+      setMasterPallets([]);
       setPallets([]);
       setSoRecords([]);
       setDataLoading(false);
@@ -119,7 +140,10 @@ function AppContent() {
   }, [user, refreshState]);
 
   useEffect(() => {
-    if (warehouses.length === 0) return;
+    if (warehouses.length === 0) {
+      if (selectedWarehouseId) setSelectedWarehouseId('');
+      return;
+    }
     const stillExists = warehouses.some((w) => w.id === selectedWarehouseId);
     if (!stillExists) {
       const firstId = warehouses[0].id;
@@ -159,7 +183,7 @@ function AppContent() {
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm text-slate-500">Memeriksa sesi pengguna...</div>
+        <div className="text-sm text-slate-500">Memeriksa sesi PIC...</div>
       </div>
     );
   }
@@ -229,8 +253,10 @@ function AppContent() {
 
         <div className="p-4 border-t border-slate-200 space-y-3">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-slate-900 truncate">{user.displayName}</p>
-            <p className="text-xs text-slate-500 truncate">{user.email}</p>
+            <p className="text-[11px] uppercase tracking-wider text-slate-400 font-medium">
+              PIC Aktif
+            </p>
+            <p className="text-sm font-semibold text-slate-900 truncate">{user.displayName}</p>
           </div>
           <button
             type="button"
@@ -238,7 +264,7 @@ function AppContent() {
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Keluar</span>
+            <span>Ganti PIC</span>
           </button>
         </div>
       </aside>
@@ -260,7 +286,7 @@ function AppContent() {
               <span className="text-slate-500 truncate hidden sm:inline">
                 {activeWarehouse
                   ? `${activeWarehouse.code} · ${activeWarehouse.name}`
-                  : 'Pilih Gudang'}
+                  : 'Belum Ada Gudang'}
               </span>
               <span aria-hidden="true" className="text-slate-300 hidden sm:inline">
                 /
@@ -310,6 +336,9 @@ function AppContent() {
                 <StockOpnameWorkspace
                   user={user}
                   warehouses={warehouses}
+                  masterItems={masterItems}
+                  masterUnits={masterUnits}
+                  masterPallets={masterPallets}
                   selectedWarehouseId={selectedWarehouseId}
                   onSelectWarehouse={handleSelectWarehouse}
                   soDate={soDate}
@@ -319,7 +348,7 @@ function AppContent() {
                   prefillPalletNo={prefillPalletNo}
                   onClearPrefill={() => setPrefillPalletNo(null)}
                   onOpenSkuMap={() => setActiveView('sku-map')}
-                  onOpenWarehouses={() => setActiveView('warehouses')}
+                  onOpenMasterData={() => setActiveView('master-data')}
                   onDataMutated={refreshState}
                 />
               )}
@@ -327,6 +356,7 @@ function AppContent() {
               {activeView === 'sku-map' && (
                 <LiveSkuMap
                   warehouses={warehouses}
+                  masterPallets={masterPallets}
                   selectedWarehouseId={selectedWarehouseId}
                   onSelectWarehouse={handleSelectWarehouse}
                   pallets={pallets}
@@ -348,9 +378,23 @@ function AppContent() {
                 />
               )}
 
-              {activeView === 'warehouses' && (
-                <WarehouseManager
+              {activeView === 'excel-report' && (
+                <ExcelReportView
                   warehouses={warehouses}
+                  masterItems={masterItems}
+                  masterUnits={masterUnits}
+                  masterPallets={masterPallets}
+                  pallets={pallets}
+                  soRecords={soRecords}
+                />
+              )}
+
+              {activeView === 'master-data' && (
+                <MasterDataManager
+                  warehouses={warehouses}
+                  masterItems={masterItems}
+                  masterUnits={masterUnits}
+                  masterPallets={masterPallets}
                   pallets={pallets}
                   selectedWarehouseId={selectedWarehouseId}
                   onSelectWarehouse={handleSelectWarehouse}

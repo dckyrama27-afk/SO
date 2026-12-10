@@ -1,21 +1,26 @@
+import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { makePalletDocId, normalizePalletCode, parsePalletCoordinate } from '../lib/palletUtils.ts';
 import { BLUEPRINT_LIMITS, type UserProfile } from '../types/wms.ts';
 import {
-  authenticateUserByPassword,
   clearPalletById,
   createSessionToken,
-  createUserAccount,
-  deleteSoRecordIfAuthorized,
-  ensureEnvSupervisorUser,
-  getAuthStatus,
+  deleteMasterItemById,
+  deleteMasterPalletById,
+  deleteMasterUnitById,
+  deleteSoRecordById,
+  deleteWarehouseById,
   getStorageMode,
   getWarehouseById,
+  insertMasterItem,
+  insertMasterPallets,
+  insertMasterUnit,
   insertWarehouse,
   listWmsState,
+  loginOrCreatePic,
+  resetWmsData,
   revokeSessionToken,
-  safeCompareSecret,
-  seedStandardWarehouses,
+  updateWarehousePicsOrDetails,
   upsertPalletAndAddSoRecord,
   verifySessionToken,
 } from './store.ts';
@@ -25,12 +30,36 @@ interface AuthenticatedRequest extends Request {
   authToken?: string;
 }
 
+const SESSION_COOKIE_NAME = 'pg_session';
+
 function asString(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
   return value.trim().slice(0, maxLen);
 }
 
-const SESSION_COOKIE_NAME = 'pg_session';
+function sanitizePicsArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return Array.from(
+      new Set(
+        value
+          .filter((x): x is string => typeof x === 'string')
+          .map((x) => x.trim().slice(0, BLUEPRINT_LIMITS.PIC_NAME_MAX))
+          .filter((x) => x.length >= 2)
+      )
+    ).slice(0, 30);
+  }
+  if (typeof value === 'string') {
+    return Array.from(
+      new Set(
+        value
+          .split(',')
+          .map((x) => x.trim().slice(0, BLUEPRINT_LIMITS.PIC_NAME_MAX))
+          .filter((x) => x.length >= 2)
+      )
+    ).slice(0, 30);
+  }
+  return [];
+}
 
 function extractBearerToken(req: Request): string {
   const header = req.headers.authorization;
@@ -63,7 +92,7 @@ function isHttpsRequest(req: Request): boolean {
 }
 
 function setSessionCookie(req: Request, res: Response, token: string): void {
-  const maxAge = 7 * 24 * 60 * 60;
+  const maxAge = 30 * 24 * 60 * 60;
   const secureAttrs = isHttpsRequest(req)
     ? '; Secure; SameSite=None; Partitioned'
     : '; SameSite=Lax';
@@ -112,7 +141,7 @@ async function requireAuth(
     const token = bearerToken || cookieToken;
 
     if (!token) {
-      res.status(401).json({ error: 'Sesi tidak ditemukan. Silakan masuk terlebih dahulu.' });
+      res.status(401).json({ error: 'Sesi tidak ditemukan. Silakan masukkan nama PIC.' });
       return;
     }
     if (!bearerToken && cookieToken && !verifyCookieCsrf(req)) {
@@ -122,7 +151,7 @@ async function requireAuth(
 
     const user = await verifySessionToken(token);
     if (!user) {
-      res.status(401).json({ error: 'Sesi berakhir atau tidak valid. Silakan masuk kembali.' });
+      res.status(401).json({ error: 'Sesi berakhir atau tidak valid. Silakan masukkan nama PIC kembali.' });
       return;
     }
     req.user = user;
@@ -146,128 +175,16 @@ export function createApiApp() {
     });
   });
 
-  app.get('/api/auth/status', async (_req, res, next) => {
+  // Simplified PIC-only entry
+  app.post('/api/auth/pic', async (req, res, next) => {
     try {
-      const status = await getAuthStatus();
-      res.json(status);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // One-time first-run supervisor setup when no users exist and no ADMIN_PASSCODE is set
-  app.post('/api/auth/bootstrap', async (req, res, next) => {
-    try {
-      const status = await getAuthStatus();
-      if (status.hasUsers || status.hasAdminPasscode) {
-        res.status(403).json({
-          error: 'Konfigurasi admin awal sudah terkunci. Silakan masuk menggunakan akun terdaftar.',
-        });
+      const picName = asString(req.body?.picName, BLUEPRINT_LIMITS.PIC_NAME_MAX);
+      if (picName.length < BLUEPRINT_LIMITS.PIC_NAME_MIN) {
+        res.status(400).json({ error: 'Nama PIC minimal 2 karakter.' });
         return;
       }
 
-      const displayName = asString(req.body?.displayName, 100);
-      const email = asString(req.body?.email, 150).toLowerCase();
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-      if (displayName.length < 2) {
-        res.status(400).json({ error: 'Nama lengkap minimal 2 karakter.' });
-        return;
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        res.status(400).json({ error: 'Format email tidak valid.' });
-        return;
-      }
-      if (password.length < 6 || password.length > 128) {
-        res.status(400).json({ error: 'Kata sandi harus 6–128 karakter.' });
-        return;
-      }
-
-      const user = await createUserAccount({
-        displayName,
-        email,
-        password,
-        role: 'supervisor',
-      });
-      const token = await createSessionToken(user.uid);
-      setSessionCookie(req, res, token);
-      res.status(201).json({ user, token });
-    } catch (err) {
-      if (err instanceof Error && err.message === 'EMAIL_EXISTS') {
-        res.status(409).json({ error: 'Email sudah terdaftar.' });
-        return;
-      }
-      next(err);
-    }
-  });
-
-  app.post('/api/auth/register', async (req, res, next) => {
-    try {
-      const displayName = asString(req.body?.displayName, 100);
-      const email = asString(req.body?.email, 150).toLowerCase();
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-      if (displayName.length < 2) {
-        res.status(400).json({ error: 'Nama lengkap minimal 2 karakter.' });
-        return;
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        res.status(400).json({ error: 'Format email tidak valid.' });
-        return;
-      }
-      if (password.length < 6 || password.length > 128) {
-        res.status(400).json({ error: 'Kata sandi harus 6–128 karakter.' });
-        return;
-      }
-
-      const user = await createUserAccount({
-        displayName,
-        email,
-        password,
-        role: 'operator',
-      });
-      const token = await createSessionToken(user.uid);
-      setSessionCookie(req, res, token);
-      res.status(201).json({ user, token });
-    } catch (err) {
-      if (err instanceof Error && (err.message === 'EMAIL_EXISTS' || err.message.includes('unique'))) {
-        res.status(409).json({ error: 'Email sudah terdaftar. Silakan masuk.' });
-        return;
-      }
-      next(err);
-    }
-  });
-
-  app.post('/api/auth/login', async (req, res, next) => {
-    try {
-      const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
-      const envPasscode = process.env.ADMIN_PASSCODE?.trim() || '';
-
-      if (passcode && envPasscode) {
-        if (!safeCompareSecret(passcode, envPasscode)) {
-          res.status(401).json({ error: 'Passcode supervisor tidak sesuai.' });
-          return;
-        }
-        const user = await ensureEnvSupervisorUser();
-        const token = await createSessionToken(user.uid);
-        setSessionCookie(req, res, token);
-        res.json({ user, token });
-        return;
-      }
-
-      const email = asString(req.body?.email, 150).toLowerCase();
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-      if (!email || !password) {
-        res.status(400).json({ error: 'Email dan kata sandi wajib diisi.' });
-        return;
-      }
-
-      const user = await authenticateUserByPassword(email, password);
-      if (!user) {
-        res.status(401).json({ error: 'Email atau kata sandi salah.' });
-        return;
-      }
+      const user = await loginOrCreatePic(picName);
       const token = await createSessionToken(user.uid);
       setSessionCookie(req, res, token);
       res.json({ user, token });
@@ -302,30 +219,38 @@ export function createApiApp() {
     }
   });
 
+  // --- Master Data: Warehouses & PICs ---
   app.post('/api/warehouses', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const user = req.user!;
-      const rawCode = asString(req.body?.code, BLUEPRINT_LIMITS.WAREHOUSE_CODE_MAX)
+      const name = asString(req.body?.name, BLUEPRINT_LIMITS.WAREHOUSE_NAME_MAX);
+      if (name.length < BLUEPRINT_LIMITS.WAREHOUSE_NAME_MIN) {
+        res.status(400).json({ error: 'Nama gudang minimal 2 karakter.' });
+        return;
+      }
+
+      let rawCode = asString(req.body?.code, BLUEPRINT_LIMITS.WAREHOUSE_CODE_MAX)
         .toUpperCase()
         .replace(/[^A-Z0-9-]/g, '-');
-      const name = asString(req.body?.name, BLUEPRINT_LIMITS.WAREHOUSE_NAME_MAX);
+      if (rawCode.length < 2) {
+        const prefix = name
+          .toUpperCase()
+          .replace(/[^A-Z0-9]/g, '')
+          .slice(0, 4) || 'WH';
+        rawCode = `WH-${prefix}`;
+      }
+
       const location = asString(req.body?.location, BLUEPRINT_LIMITS.WAREHOUSE_LOCATION_MAX);
-      const rawZones = asString(req.body?.zones, 40)
-        .split(',')
-        .map((z) => z.trim().toUpperCase().replace(/[^A-Z]/g, ''))
-        .filter(Boolean)
-        .join(',');
+      const rawZones =
+        asString(req.body?.zones, 40)
+          .split(',')
+          .map((z) => z.trim().toUpperCase().replace(/[^A-Z]/g, ''))
+          .filter(Boolean)
+          .join(',') || 'A,B,C,D';
       const baysRaw = Number(req.body?.baysPerZone);
       const baysPerZone = Number.isFinite(baysRaw) ? Math.max(4, Math.min(16, Math.round(baysRaw))) : 8;
+      const pics = sanitizePicsArray(req.body?.pics);
 
-      if (!BLUEPRINT_LIMITS.WAREHOUSE_CODE_PATTERN.test(rawCode) || rawCode.length < 2) {
-        res.status(400).json({ error: 'Kode gudang harus berisi 2–24 huruf kapital/angka/tanda hubung.' });
-        return;
-      }
-      if (name.length < 2 || location.length < 2) {
-        res.status(400).json({ error: 'Nama dan lokasi gudang minimal 2 karakter.' });
-        return;
-      }
       if (!BLUEPRINT_LIMITS.ZONES_PATTERN.test(rawZones)) {
         res.status(400).json({ error: 'Lorong harus berupa huruf kapital dipisahkan koma (misal: A,B,C,D).' });
         return;
@@ -342,6 +267,7 @@ export function createApiApp() {
         location,
         zones: rawZones,
         baysPerZone,
+        pics,
         isShared: true,
         ownerId: user.uid,
       });
@@ -351,20 +277,232 @@ export function createApiApp() {
     }
   });
 
-  app.post(
-    '/api/warehouses/seed-standard',
-    requireAuth,
-    async (req: AuthenticatedRequest, res, next) => {
-      try {
-        await seedStandardWarehouses(req.user!.uid);
-        const state = await listWmsState();
-        res.json({ warehouses: state.warehouses });
-      } catch (err) {
-        next(err);
+  app.patch('/api/warehouses/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const id = asString(req.params.id, 64);
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+        res.status(400).json({ error: 'ID gudang tidak valid.' });
+        return;
       }
-    }
-  );
 
+      const updates: {
+        name?: string;
+        location?: string;
+        zones?: string;
+        baysPerZone?: number;
+        pics?: string[];
+      } = {};
+
+      if (typeof req.body?.name === 'string') {
+        const name = asString(req.body.name, BLUEPRINT_LIMITS.WAREHOUSE_NAME_MAX);
+        if (name.length < 2) {
+          res.status(400).json({ error: 'Nama gudang minimal 2 karakter.' });
+          return;
+        }
+        updates.name = name;
+      }
+      if (typeof req.body?.location === 'string') {
+        updates.location = asString(req.body.location, BLUEPRINT_LIMITS.WAREHOUSE_LOCATION_MAX);
+      }
+      if (typeof req.body?.zones === 'string') {
+        const zones = asString(req.body.zones, 40)
+          .split(',')
+          .map((z) => z.trim().toUpperCase().replace(/[^A-Z]/g, ''))
+          .filter(Boolean)
+          .join(',');
+        if (!BLUEPRINT_LIMITS.ZONES_PATTERN.test(zones)) {
+          res.status(400).json({ error: 'Lorong harus huruf kapital dipisahkan koma.' });
+          return;
+        }
+        updates.zones = zones;
+      }
+      if (req.body?.baysPerZone !== undefined) {
+        const bays = Number(req.body.baysPerZone);
+        if (Number.isFinite(bays)) {
+          updates.baysPerZone = Math.max(4, Math.min(16, Math.round(bays)));
+        }
+      }
+      if (req.body?.pics !== undefined) {
+        updates.pics = sanitizePicsArray(req.body.pics);
+      }
+
+      const warehouse = await updateWarehousePicsOrDetails(id, updates);
+      if (!warehouse) {
+        res.status(404).json({ error: 'Gudang tidak ditemukan.' });
+        return;
+      }
+      res.json({ warehouse });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/warehouses/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const id = asString(req.params.id, 64);
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+        res.status(400).json({ error: 'ID gudang tidak valid.' });
+        return;
+      }
+      const deleted = await deleteWarehouseById(id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Gudang tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Master Data: Barang ---
+  app.post('/api/master-items', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const name = asString(req.body?.name, BLUEPRINT_LIMITS.ITEM_NAME_MAX);
+      const defaultUnit = asString(req.body?.defaultUnit, BLUEPRINT_LIMITS.UNIT_MAX);
+      if (name.length < 1) {
+        res.status(400).json({ error: 'Nama barang wajib diisi.' });
+        return;
+      }
+      const item = await insertMasterItem(name, defaultUnit);
+      res.status(201).json({ item });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'DUPLICATE_ITEM') {
+        res.status(409).json({ error: 'Nama barang sudah terdaftar di Master Barang.' });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  app.delete('/api/master-items/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const id = asString(req.params.id, 64);
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+        res.status(400).json({ error: 'ID barang tidak valid.' });
+        return;
+      }
+      const ok = await deleteMasterItemById(id);
+      if (!ok) {
+        res.status(404).json({ error: 'Data barang tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Master Data: Satuan ---
+  app.post('/api/master-units', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const name = asString(req.body?.name, BLUEPRINT_LIMITS.UNIT_MAX);
+      if (name.length < 1) {
+        res.status(400).json({ error: 'Nama satuan wajib diisi.' });
+        return;
+      }
+      const unit = await insertMasterUnit(name);
+      res.status(201).json({ unit });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'DUPLICATE_UNIT') {
+        res.status(409).json({ error: 'Satuan sudah terdaftar di Master Satuan.' });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  app.delete('/api/master-units/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const id = asString(req.params.id, 64);
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+        res.status(400).json({ error: 'ID satuan tidak valid.' });
+        return;
+      }
+      const ok = await deleteMasterUnitById(id);
+      if (!ok) {
+        res.status(404).json({ error: 'Data satuan tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Master Data: No. Pallet per Gudang ---
+  app.post('/api/master-pallets', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const warehouseId = asString(req.body?.warehouseId, 64);
+      const warehouse = await getWarehouseById(warehouseId);
+      if (!warehouse) {
+        res.status(404).json({ error: 'Gudang tidak ditemukan.' });
+        return;
+      }
+
+      const rawList: string[] = [];
+      if (Array.isArray(req.body?.palletNos)) {
+        for (const p of req.body.palletNos) {
+          if (typeof p === 'string' && p.trim()) rawList.push(p);
+        }
+      } else if (typeof req.body?.palletNo === 'string') {
+        for (const p of req.body.palletNo.split(/[\n,]+/)) {
+          if (p.trim()) rawList.push(p);
+        }
+      }
+
+      const cleanPallets = Array.from(
+        new Set(rawList.map((p) => normalizePalletCode(p)).filter((p) => p.length >= 2))
+      ).slice(0, 100);
+
+      if (cleanPallets.length === 0) {
+        res.status(400).json({ error: 'Masukkan minimal 1 nomor pallet yang valid.' });
+        return;
+      }
+
+      const entries = cleanPallets.map((palletNo) => {
+        const parsed = parsePalletCoordinate(palletNo, warehouse.zones, warehouse.baysPerZone);
+        const zone = asString(req.body?.zone, 16) || parsed.zone;
+        const bayVal =
+          req.body?.bay !== undefined && Number.isFinite(Number(req.body.bay))
+            ? Math.max(0, Math.min(99, Math.round(Number(req.body.bay))))
+            : parsed.bay;
+        const id = `mp_${crypto.createHash('sha1').update(`${warehouse.id}__${palletNo}`).digest('hex').slice(0, 20)}`;
+        return {
+          id,
+          warehouseId: warehouse.id,
+          palletNo,
+          zone,
+          bay: bayVal,
+        };
+      });
+
+      const pallets = await insertMasterPallets(entries);
+      res.status(201).json({ pallets });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/master-pallets/:id', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const id = asString(req.params.id, 64);
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+        res.status(400).json({ error: 'ID master pallet tidak valid.' });
+        return;
+      }
+      const ok = await deleteMasterPalletById(id);
+      if (!ok) {
+        res.status(404).json({ error: 'Master nomor pallet tidak ditemukan.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Stock Opname & Live Pallets ---
   app.post('/api/so-records', requireAuth, async (req: AuthenticatedRequest, res, next) => {
     try {
       const user = req.user!;
@@ -486,20 +624,22 @@ export function createApiApp() {
         res.status(400).json({ error: 'ID riwayat tidak valid.' });
         return;
       }
-      const status = await deleteSoRecordIfAuthorized(
-        recordId,
-        req.user!.uid,
-        req.user!.role === 'supervisor'
-      );
-      if (status === 'not_found') {
+      const deleted = await deleteSoRecordById(recordId);
+      if (!deleted) {
         res.status(404).json({ error: 'Data riwayat tidak ditemukan.' });
         return;
       }
-      if (status === 'forbidden') {
-        res.status(403).json({ error: 'Anda hanya dapat menghapus entri milik sendiri.' });
-        return;
-      }
       res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/reset', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const scope = req.body?.scope === 'all' ? 'all' : 'transactions';
+      await resetWmsData(scope);
+      res.json({ ok: true, scope });
     } catch (err) {
       next(err);
     }

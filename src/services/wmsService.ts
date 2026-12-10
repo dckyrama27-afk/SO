@@ -1,4 +1,7 @@
 import type {
+  MasterItem,
+  MasterPallet,
+  MasterUnit,
   PalletSku,
   SoRecord,
   StockOpnameInput,
@@ -60,47 +63,10 @@ export async function restoreSession(): Promise<UserProfile | null> {
   }
 }
 
-export async function fetchAuthStatus(): Promise<{
-  hasUsers: boolean;
-  hasAdminPasscode: boolean;
-}> {
-  return apiRequest('/api/auth/status');
-}
-
-export async function bootstrapAdminAccount(input: {
-  displayName: string;
-  email: string;
-  password: string;
-}): Promise<{ user: UserProfile; token: string }> {
-  const data = await apiRequest<{ user: UserProfile; token: string }>('/api/auth/bootstrap', {
+export async function loginWithPic(picName: string): Promise<{ user: UserProfile; token: string }> {
+  const data = await apiRequest<{ user: UserProfile; token: string }>('/api/auth/pic', {
     method: 'POST',
-    body: JSON.stringify(input),
-  });
-  setAuthToken(data.token);
-  return data;
-}
-
-export async function registerOperator(input: {
-  displayName: string;
-  email: string;
-  password: string;
-}): Promise<{ user: UserProfile; token: string }> {
-  const data = await apiRequest<{ user: UserProfile; token: string }>('/api/auth/register', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-  setAuthToken(data.token);
-  return data;
-}
-
-export async function loginOperator(input: {
-  email?: string;
-  password?: string;
-  passcode?: string;
-}): Promise<{ user: UserProfile; token: string }> {
-  const data = await apiRequest<{ user: UserProfile; token: string }>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({ picName }),
   });
   setAuthToken(data.token);
   return data;
@@ -114,33 +80,104 @@ export async function logoutOperator(): Promise<void> {
   }
 }
 
-export async function fetchWmsState(): Promise<{
+export interface WmsStateResponse {
   warehouses: Warehouse[];
+  masterItems: MasterItem[];
+  masterUnits: MasterUnit[];
+  masterPallets: MasterPallet[];
   pallets: PalletSku[];
   soRecords: SoRecord[];
-}> {
+}
+
+export async function fetchWmsState(): Promise<WmsStateResponse> {
   return apiRequest('/api/state');
 }
 
 export async function createWarehouse(input: {
-  code: string;
+  code?: string;
   name: string;
   location: string;
   zones: string;
   baysPerZone: number;
-}): Promise<string> {
+  pics: string[];
+}): Promise<Warehouse> {
   const data = await apiRequest<{ warehouse: Warehouse }>('/api/warehouses', {
     method: 'POST',
     body: JSON.stringify(input),
   });
-  return data.warehouse.id;
+  return data.warehouse;
 }
 
-export async function initializeStandardWarehouses(): Promise<Warehouse[]> {
-  const data = await apiRequest<{ warehouses: Warehouse[] }>('/api/warehouses/seed-standard', {
-    method: 'POST',
+export async function updateWarehouse(
+  warehouseId: string,
+  updates: {
+    name?: string;
+    location?: string;
+    zones?: string;
+    baysPerZone?: number;
+    pics?: string[];
+  }
+): Promise<Warehouse> {
+  const data = await apiRequest<{ warehouse: Warehouse }>(
+    `/api/warehouses/${encodeURIComponent(warehouseId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }
+  );
+  return data.warehouse;
+}
+
+export async function deleteWarehouse(warehouseId: string): Promise<void> {
+  await apiRequest(`/api/warehouses/${encodeURIComponent(warehouseId)}`, {
+    method: 'DELETE',
   });
-  return data.warehouses;
+}
+
+export async function createMasterItem(name: string, defaultUnit: string): Promise<MasterItem> {
+  const data = await apiRequest<{ item: MasterItem }>('/api/master-items', {
+    method: 'POST',
+    body: JSON.stringify({ name, defaultUnit }),
+  });
+  return data.item;
+}
+
+export async function deleteMasterItem(id: string): Promise<void> {
+  await apiRequest(`/api/master-items/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function createMasterUnit(name: string): Promise<MasterUnit> {
+  const data = await apiRequest<{ unit: MasterUnit }>('/api/master-units', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+  return data.unit;
+}
+
+export async function deleteMasterUnit(id: string): Promise<void> {
+  await apiRequest(`/api/master-units/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function createMasterPallets(input: {
+  warehouseId: string;
+  palletNo?: string;
+  palletNos?: string[];
+}): Promise<MasterPallet[]> {
+  const data = await apiRequest<{ pallets: MasterPallet[] }>('/api/master-pallets', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return data.pallets;
+}
+
+export async function deleteMasterPallet(id: string): Promise<void> {
+  await apiRequest(`/api/master-pallets/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function submitStockOpname(
@@ -161,5 +198,12 @@ export async function clearPalletSlot(palletDocId: string): Promise<void> {
 export async function deleteSoRecord(recordId: string): Promise<void> {
   await apiRequest(`/api/so-records/${encodeURIComponent(recordId)}`, {
     method: 'DELETE',
+  });
+}
+
+export async function resetWmsData(scope: 'transactions' | 'all'): Promise<void> {
+  await apiRequest('/api/reset', {
+    method: 'POST',
+    body: JSON.stringify({ scope }),
   });
 }

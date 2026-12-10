@@ -1,4 +1,6 @@
 export const BLUEPRINT_LIMITS = {
+  PIC_NAME_MIN: 2,
+  PIC_NAME_MAX: 80,
   PALLET_NO_MIN: 2,
   PALLET_NO_MAX: 48,
   PALLET_NO_PATTERN: /^[A-Za-z0-9_-]+$/,
@@ -12,7 +14,7 @@ export const BLUEPRINT_LIMITS = {
   WAREHOUSE_CODE_PATTERN: /^[A-Z0-9-]+$/,
   WAREHOUSE_NAME_MIN: 2,
   WAREHOUSE_NAME_MAX: 100,
-  WAREHOUSE_LOCATION_MIN: 2,
+  WAREHOUSE_LOCATION_MIN: 0,
   WAREHOUSE_LOCATION_MAX: 120,
   ZONES_PATTERN: /^[A-Z,]+$/,
   DATE_PATTERN: /^\d{4}-\d{2}-\d{2}$/,
@@ -21,8 +23,7 @@ export const BLUEPRINT_LIMITS = {
 export interface UserProfile {
   uid: string;
   displayName: string;
-  email: string;
-  role: 'operator' | 'supervisor';
+  role: 'pic';
   createdAt?: string;
 }
 
@@ -33,10 +34,33 @@ export interface Warehouse {
   location: string;
   zones: string;
   baysPerZone: number;
+  pics: string[];
   isShared: boolean;
   ownerId: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface MasterItem {
+  id: string;
+  name: string;
+  defaultUnit: string;
+  createdAt?: string;
+}
+
+export interface MasterUnit {
+  id: string;
+  name: string;
+  createdAt?: string;
+}
+
+export interface MasterPallet {
+  id: string;
+  warehouseId: string;
+  palletNo: string;
+  zone: string;
+  bay: number;
+  createdAt?: string;
 }
 
 export interface PalletSku {
@@ -88,4 +112,4 @@ export interface StockOpnameInput {
   bayOverride?: number;
 }
 
-export type AppView = 'so-input' | 'sku-map' | 'history' | 'warehouses';
+export type AppView = 'so-input' | 'sku-map' | 'history' | 'excel-report' | 'master-data';
